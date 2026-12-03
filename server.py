@@ -26,6 +26,7 @@ import uuid
 import webbrowser
 import zipfile
 import zlib
+from collections.abc import Callable
 from datetime import datetime
 from email.utils import formatdate
 from http import HTTPStatus
@@ -113,6 +114,7 @@ AUTH_PUBLIC_PATHS = frozenset({
 GUEST_DENIED_POST = frozenset({
     "/upload",
     "/api/clipboard",
+    "/api/chat/send",
     "/api/upload/init",
     "/api/upload/chunk",
     "/api/upload/complete",
@@ -126,6 +128,10 @@ PRESENCE_TTL = 45.0
 PRESENCE_NAME_MAX = 16
 PRESENCE_MAX_PEERS = 256
 PRESENCE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+CHAT_HISTORY_FILE = ".lan-chat-history.json"
+CHAT_HISTORY_TTL = 7 * 24 * 3600
+CHAT_MAX_TEXT_LENGTH = 2000
+CHAT_HISTORY_PAGE_SIZE = 50
 _PRESENCE_CTRL_RE = re.compile(
     "[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2064\ufeff]"
 )
@@ -174,7 +180,8 @@ def validate_ipv4(value: str) -> str:
     return str(address)
 
 
-FALLBACK_PORTS = (6666,8080, 8866, 9000, 9527, 18080, 8000)
+# Chromium blocks ports 6665-6669 as unsafe, so keep them out of browser defaults.
+FALLBACK_PORTS = (42873, 42879, 42883, 42889, 42901, 42907)
 
 
 def probe_port(host: str, port: int) -> str | None:
@@ -874,7 +881,7 @@ def drop_file_order(shared_dir: Path, name: str) -> None:
 # ---------------------------------------------------------------------------
 CLIPBOARD_FILE_NAME = ".clipboard-history.json"
 CLIPBOARD_LEGACY_FILE = ".clipboard.txt"
-CLIPBOARD_MAX_ITEMS = 50
+CLIPBOARD_MAX_ITEMS = 100
 CLIPBOARD_MAX_CHARS = 100_000
 _CLIP_LOCK = threading.Lock()
 
@@ -919,7 +926,7 @@ def _read_clipboard(shared_dir: Path) -> tuple[list[dict], int]:
     if not seq:
         seq = len(items)
     if items:
-        return items, seq
+        return items[:CLIPBOARD_MAX_ITEMS], seq
 
     # 首次运行且存在旧版 .clipboard.txt：原样导入，不让已有内容凭空消失
     legacy = shared_dir / CLIPBOARD_LEGACY_FILE
@@ -985,6 +992,61 @@ def clipboard_remove(shared_dir: Path, entry_id: str) -> bool:
 def clipboard_clear(shared_dir: Path) -> None:
     with _CLIP_LOCK:
         _write_clipboard(shared_dir, [], 0)
+
+
+def load_chat_state(shared_dir: Path) -> dict:
+    path = shared_dir / CHAT_HISTORY_FILE
+    if path.is_symlink():
+        raise ValueError("聊天记录文件不能是符号链接")
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {"version": 1, "nextOrder": 0, "messages": []}
+    if not isinstance(state, dict) or not isinstance(state.get("messages"), list):
+        raise ValueError(f"聊天记录文件格式无效：{path}")
+
+    cutoff = int((time.time() - CHAT_HISTORY_TTL) * 1000)
+    messages = [
+        message for message in state["messages"]
+        if isinstance(message, dict)
+        and isinstance(message.get("storedAt"), (int, float))
+        and not isinstance(message.get("storedAt"), bool)
+        and message["storedAt"] >= cutoff
+        and isinstance(message.get("order"), int)
+        and not isinstance(message.get("order"), bool)
+        and message["order"] > 0
+        and isinstance(message.get("messageId"), str)
+        and isinstance(message.get("conversationId"), str)
+        and isinstance(message.get("scope"), str)
+        and message["scope"] in {"ALL", "DIRECT"}
+        and isinstance(message.get("fromUserId"), str)
+        and isinstance(message.get("fromUserName"), str)
+        and isinstance(message.get("fromIp"), str)
+        and isinstance(message.get("text"), str)
+        and isinstance(message.get("recipientIds"), list)
+        and isinstance(message.get("readBy"), list)
+        and isinstance(message.get("createdAt"), (int, float))
+        and isinstance(message.get("deliveries", []), list)
+        and all(isinstance(item, dict) for item in message.get("deliveries", []))
+    ]
+    raw_next_order = state.get("nextOrder", 0)
+    next_order = raw_next_order if isinstance(raw_next_order, int) and not isinstance(raw_next_order, bool) else 0
+    next_order = max(0, next_order)
+    next_order = max([next_order] + [message["order"] for message in messages])
+    return {"version": 1, "nextOrder": next_order, "messages": messages}
+
+
+def save_chat_state(shared_dir: Path, state: dict) -> None:
+    path = shared_dir / CHAT_HISTORY_FILE
+    if path.is_symlink():
+        raise OSError("聊天记录文件不能是符号链接")
+    temporary = shared_dir / f".lan-chat-{uuid.uuid4().hex}.tmp"
+    try:
+        with temporary.open("x", encoding="utf-8") as output:
+            json.dump(state, output, ensure_ascii=False)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def is_valid_session_id(value: str) -> bool:
@@ -1291,6 +1353,8 @@ class LanFileServer(ThreadingHTTPServer):
             raise ValueError("账号数据文件不能是符号链接")
         self._state_lock = threading.RLock()
         self._filesystem_lock = threading.RLock()
+        self._chat_lock = threading.RLock()
+        self.chat_state = load_chat_state(shared_dir)
         try:
             self.account_state = json.loads(self.state_path.read_text(encoding="utf-8"))
         except FileNotFoundError:
@@ -1560,7 +1624,7 @@ class LanFileServer(ThreadingHTTPServer):
 
     def presence_touch(
         self, client_id: str, nickname: str | None, user_agent: str,
-        auth_token: str | None = None,
+        auth_token: str | None = None, ip: str | None = None,
     ) -> dict:
         """登记/刷新一个客户端；nickname=None 表示保留已有名（或给默认名）。"""
         now = time.time()
@@ -1576,12 +1640,15 @@ class LanFileServer(ThreadingHTTPServer):
                     "nickname": nickname or default_nickname(client_id, user_agent),
                     "lastSeen": now,
                     "authToken": auth_token,
+                    "ip": ip or "",
                 }
                 self.presence[client_id] = entry
             else:
                 entry["lastSeen"] = now
                 if auth_token and not entry.get("authToken"):
                     entry["authToken"] = auth_token
+                if ip:
+                    entry["ip"] = ip
                 if nickname:
                     entry["nickname"] = nickname
             out = dict(entry)
@@ -1607,6 +1674,17 @@ class LanFileServer(ThreadingHTTPServer):
             }
             for e in entries
         ]
+
+    def chat_online_users(self) -> dict[str, dict]:
+        with self._presence_lock:
+            self._presence_prune_locked(time.time())
+            online_ips = {entry.get("ip") for entry in self.presence.values() if entry.get("ip")}
+        with self._state_lock:
+            return {
+                user["id"]: dict(user)
+                for user in self.account_state["users"]
+                if user.get("ip") in online_ips
+            }
 
     def revoke_auth_token(self, token: str | None) -> None:
         if not token:
@@ -1702,6 +1780,10 @@ def describe_request(method: str, target: str) -> str:
             return "获取上传配置"
         if path == "/api/clipboard":
             return "读取剪贴板历史"
+        if path == "/api/chat/nodes":
+            return "获取聊天设备"
+        if path == "/api/chat/history":
+            return "读取聊天记录"
         if path == "/api/presence":
             return "查询在线设备"
         if path == "/api/upload/status":
@@ -1729,6 +1811,10 @@ def describe_request(method: str, target: str) -> str:
             return f"上传文件「{shown(name)}」" if name else "上传文件"
         if path == "/api/clipboard":
             return "写入剪贴板"
+        if path == "/api/chat/send":
+            return "发送聊天消息"
+        if path == "/api/chat/read":
+            return "标记聊天已读"
         if path == "/api/presence":
             return "在线心跳"
         if path == "/api/upload/init":
@@ -2210,6 +2296,14 @@ class RequestHandler(BaseHTTPRequestHandler):
             self.handle_presence_get(parse_qs(parsed.query))
             return
 
+        if path == "/api/chat/nodes":
+            self.handle_chat_nodes()
+            return
+
+        if path == "/api/chat/history":
+            self.handle_chat_history(parse_qs(parsed.query))
+            return
+
         if path == "/api/upload/status":
             self.handle_upload_status(parse_qs(parsed.query))
             return
@@ -2281,6 +2375,14 @@ class RequestHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/presence":
             self.handle_presence_post()
+            return
+
+        if path == "/api/chat/send":
+            self.handle_chat_send()
+            return
+
+        if path == "/api/chat/read":
+            self.handle_chat_read()
             return
 
         if path == "/api/upload/init":
@@ -3702,6 +3804,288 @@ class RequestHandler(BaseHTTPRequestHandler):
             cache_control="no-cache",
         )
 
+    def _chat_prune_locked(self) -> dict:
+        state = self.server.chat_state
+        cutoff = int((time.time() - CHAT_HISTORY_TTL) * 1000)
+        messages = [
+            message for message in state["messages"]
+            if message.get("storedAt", 0) >= cutoff
+        ]
+        if len(messages) != len(state["messages"]):
+            state = {"version": 1, "nextOrder": state["nextOrder"], "messages": messages}
+            self.server.chat_state = state
+        return state
+
+    @staticmethod
+    def _chat_direct_id(first: str, second: str) -> str:
+        left, right = sorted((str(first), str(second)))
+        return f"D:{left}:{right}"
+
+    @staticmethod
+    def _chat_valid_conversation(conversation_id: str, user_id: str) -> bool:
+        if conversation_id == "ALL":
+            return True
+        parts = conversation_id.split(":")
+        return (
+            len(parts) == 3
+            and parts[0] == "D"
+            and bool(parts[1])
+            and bool(parts[2])
+            and parts[1] != parts[2]
+            and user_id in parts[1:]
+        )
+
+    @staticmethod
+    def _chat_visible_to(message: dict, conversation_id: str, user_id: str) -> bool:
+        return (
+            message.get("conversationId") == conversation_id
+            and (
+                message.get("fromUserId") == user_id
+                or user_id in message.get("recipientIds", [])
+            )
+        )
+
+    @staticmethod
+    def _chat_is_unread(message: dict, user_id: str) -> bool:
+        return (
+            message.get("fromUserId") != user_id
+            and user_id in message.get("recipientIds", [])
+            and user_id not in message.get("readBy", [])
+        )
+
+    @staticmethod
+    def _chat_public_message(message: dict, user_id: str) -> dict:
+        return {
+            "messageId": message["messageId"],
+            "conversationId": message["conversationId"],
+            "scope": message["scope"],
+            "fromUserId": message["fromUserId"],
+            "fromUserName": message["fromUserName"],
+            "fromIp": message["fromIp"],
+            "text": message["text"],
+            "createdAt": message["createdAt"],
+            "storedAt": message["storedAt"],
+            "order": message["order"],
+            "incoming": message["fromUserId"] != user_id,
+            "read": message["fromUserId"] == user_id or user_id in message.get("readBy", []),
+            "status": message.get("status", "DELIVERED"),
+            "reason": message.get("reason"),
+            "deliveries": [dict(item) for item in message.get("deliveries", [])],
+        }
+
+    def _chat_unread_counts(self, messages: list[dict], user_id: str) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for message in messages:
+            if self._chat_is_unread(message, user_id):
+                conversation_id = message["conversationId"]
+                counts[conversation_id] = counts.get(conversation_id, 0) + 1
+        return counts
+
+    def handle_chat_nodes(self) -> None:
+        user = self.current_user()
+        user_id = user["id"]
+        online_users = self.server.chat_online_users()
+        with self.server._state_lock:
+            users = [dict(item) for item in self.server.account_state["users"]]
+        with self.server._chat_lock:
+            state = self._chat_prune_locked()
+            messages = list(state["messages"])
+
+        known_peers = set()
+        for message in messages:
+            if message.get("scope") != "DIRECT":
+                continue
+            if message.get("fromUserId") == user_id:
+                peer_id = message.get("toUserId")
+            elif user_id in message.get("recipientIds", []):
+                peer_id = message.get("fromUserId")
+            else:
+                continue
+            if peer_id and peer_id != user_id:
+                known_peers.add(peer_id)
+
+        unread_by_conversation = self._chat_unread_counts(messages, user_id)
+        accounts = {item.get("id"): item for item in users}
+        peer_ids = (set(online_users) | known_peers) - {user_id}
+        peers = []
+        for peer_id in peer_ids:
+            peer = accounts.get(peer_id)
+            if not peer:
+                continue
+            conversation_id = self._chat_direct_id(user_id, peer_id)
+            peers.append({
+                "nodeId": peer_id,
+                "nickname": peer.get("nickname") or "未命名设备",
+                "ip": peer.get("ip") or "",
+                "online": peer_id in online_users,
+                "chatSupported": True,
+                "conversationId": conversation_id,
+                "unreadCount": unread_by_conversation.get(conversation_id, 0),
+            })
+        peers.sort(key=lambda item: (not item["online"], item["nickname"].casefold(), item["ip"]))
+
+        unread = [message for message in messages if self._chat_is_unread(message, user_id)]
+        unread.sort(key=lambda item: item["order"], reverse=True)
+        self.send_json(HTTPStatus.OK, {
+            "localNodeId": user_id,
+            "nickname": user.get("nickname") or "未命名设备",
+            "nodes": peers,
+            "onlineCount": sum(1 for peer_id in online_users if peer_id != user_id),
+            "unreadCount": sum(unread_by_conversation.values()),
+            "unreadByConversation": unread_by_conversation,
+            "recentUnread": [self._chat_public_message(item, user_id) for item in unread[:3]],
+        }, {"Cache-Control": "no-store"})
+
+    def handle_chat_history(self, query: dict[str, list[str]]) -> None:
+        user = self.current_user()
+        user_id = user["id"]
+        conversation_id = (query.get("conversationId") or [""])[0]
+        if not self._chat_valid_conversation(conversation_id, user_id):
+            self.fail(HTTPStatus.BAD_REQUEST, "会话标识无效")
+            return
+        try:
+            before_raw = (query.get("before") or [""])[0]
+            before = int(before_raw) if before_raw else None
+            requested_limit = int((query.get("limit") or [CHAT_HISTORY_PAGE_SIZE])[0])
+        except (TypeError, ValueError):
+            self.fail(HTTPStatus.BAD_REQUEST, "历史分页参数无效")
+            return
+        if before is not None and before <= 0:
+            self.fail(HTTPStatus.BAD_REQUEST, "历史分页位置无效")
+            return
+        limit = max(1, min(requested_limit, 100))
+        with self.server._chat_lock:
+            state = self._chat_prune_locked()
+            items = [
+                message for message in state["messages"]
+                if self._chat_visible_to(message, conversation_id, user_id)
+                and (before is None or message["order"] < before)
+            ]
+        items.sort(key=lambda item: item["order"], reverse=True)
+        has_more = len(items) > limit
+        page = items[:limit]
+        next_before = page[-1]["order"] if has_more and page else None
+        self.send_json(HTTPStatus.OK, {
+            "items": [self._chat_public_message(item, user_id) for item in page],
+            "nextBefore": next_before,
+        }, {"Cache-Control": "no-store"})
+
+    def handle_chat_send(self) -> None:
+        data = self.read_json_body(limit=16 * 1024)
+        if data is None:
+            return
+        user = self.current_user()
+        user_id = user["id"]
+        content = data.get("text")
+        content = content.strip() if isinstance(content, str) else ""
+        if not content or len(content) > CHAT_MAX_TEXT_LENGTH:
+            self.fail(HTTPStatus.BAD_REQUEST, "消息不能为空且不能超过 2000 个字符")
+            return
+
+        scope = data.get("scope")
+        if scope not in {"ALL", "DIRECT"}:
+            self.fail(HTTPStatus.BAD_REQUEST, "消息会话类型无效")
+            return
+
+        online_users = self.server.chat_online_users()
+        target_id = data.get("targetNodeId") or data.get("targetUserId")
+        if scope == "DIRECT":
+            if not isinstance(target_id, str) or not target_id or target_id == user_id:
+                self.fail(HTTPStatus.BAD_REQUEST, "请选择要联系的设备")
+                return
+            with self.server._state_lock:
+                target = next((item for item in self.server.account_state["users"] if item["id"] == target_id), None)
+            if target is None:
+                self.fail(HTTPStatus.NOT_FOUND, "聊天设备不存在")
+                return
+            recipients = [target_id] if target_id in online_users else []
+            conversation_id = self._chat_direct_id(user_id, target_id)
+            to_user_id = target_id
+        else:
+            recipients = sorted(peer_id for peer_id in online_users if peer_id != user_id)
+            conversation_id = "ALL"
+            to_user_id = None
+
+        now = int(time.time() * 1000)
+        deliveries = []
+        for recipient_id in recipients:
+            peer = online_users[recipient_id]
+            deliveries.append({
+                "targetUserId": recipient_id,
+                "targetIp": peer.get("ip") or "",
+                "status": "DELIVERED",
+            })
+        message = {
+            "messageId": uuid.uuid4().hex,
+            "conversationId": conversation_id,
+            "scope": scope,
+            "fromUserId": user_id,
+            "fromUserName": user.get("nickname") or "未命名设备",
+            "fromIp": user.get("ip") or self.client_address[0],
+            "toUserId": to_user_id,
+            "recipientIds": recipients,
+            "text": content,
+            "createdAt": now,
+            "storedAt": now,
+            "readBy": [user_id],
+            "status": "DELIVERED" if recipients else "FAILED",
+            "reason": None if recipients else "没有在线的其他设备",
+            "deliveries": deliveries,
+        }
+        with self.server._chat_lock:
+            current = self._chat_prune_locked()
+            next_order = current["nextOrder"] + 1
+            message["order"] = next_order
+            updated = {
+                "version": 1,
+                "nextOrder": next_order,
+                "messages": current["messages"] + [message],
+            }
+            try:
+                save_chat_state(self.server.shared_dir, updated)
+            except OSError as exc:
+                self.fail(HTTPStatus.INTERNAL_SERVER_ERROR, f"聊天记录无法保存：{exc}")
+                return
+            self.server.chat_state = updated
+        self.send_json(HTTPStatus.OK, self._chat_public_message(message, user_id), {"Cache-Control": "no-store"})
+
+    def handle_chat_read(self) -> None:
+        data = self.read_json_body(limit=4096)
+        if data is None:
+            return
+        user_id = self.current_user()["id"]
+        conversation_id = data.get("conversationId")
+        if not isinstance(conversation_id, str) or not self._chat_valid_conversation(conversation_id, user_id):
+            self.fail(HTTPStatus.BAD_REQUEST, "会话标识无效")
+            return
+
+        changed = False
+        with self.server._chat_lock:
+            current = self._chat_prune_locked()
+            messages = []
+            for message in current["messages"]:
+                if (
+                    message.get("conversationId") == conversation_id
+                    and self._chat_is_unread(message, user_id)
+                ):
+                    message = dict(message)
+                    message["readBy"] = list(message.get("readBy", [])) + [user_id]
+                    changed = True
+                messages.append(message)
+            updated = {"version": 1, "nextOrder": current["nextOrder"], "messages": messages}
+            if changed:
+                try:
+                    save_chat_state(self.server.shared_dir, updated)
+                except OSError as exc:
+                    self.fail(HTTPStatus.INTERNAL_SERVER_ERROR, f"聊天记录无法保存：{exc}")
+                    return
+                self.server.chat_state = updated
+            unread_by_conversation = self._chat_unread_counts(messages, user_id)
+        self.send_json(HTTPStatus.OK, {
+            "unreadCount": sum(unread_by_conversation.values()),
+            "unreadByConversation": unread_by_conversation,
+        }, {"Cache-Control": "no-store"})
+
     # -- ① presence ------------------------------------------------------
     def _presence_payload(self, self_entry: dict | None, self_id: str | None) -> dict:
         peers = self.server.presence_peers(self_id)
@@ -3766,7 +4150,8 @@ class RequestHandler(BaseHTTPRequestHandler):
         if client_id is None:
             client_id = uuid.uuid4().hex
         entry = self.server.presence_touch(
-            client_id, nickname, self.headers.get("User-Agent") or "", auth_token
+            client_id, nickname, self.headers.get("User-Agent") or "", auth_token,
+            self.client_address[0],
         )
         self.send_json(
             HTTPStatus.OK,
@@ -3807,7 +4192,7 @@ def parse_args() -> argparse.Namespace:
         "--port",
         type=int,
         default=None,
-        help="监听端口；缺省时自动在 8080/8866/9000/9527/18080/8000 中选第一个可用端口",
+        help="监听端口；缺省时自动在 " + "/".join(map(str, FALLBACK_PORTS)) + " 中选第一个可用端口",
     )
     parser.add_argument(
         "--shared-dir",
@@ -3911,7 +4296,7 @@ def parse_args() -> argparse.Namespace:
     if args.shared_dir is None:
         args.shared_dir = default_shared_dir()
 
-    # Frozen onefile defaults align with run.bat; source launch defaults stay unchanged.
+    # Preserve the defaults of legacy PyInstaller builds.
     if _is_frozen():
         if "--no-prompt" not in sys.argv:
             args.no_prompt = True
@@ -3938,7 +4323,7 @@ def choose_host(args: argparse.Namespace) -> str:
             print(exc)
 
 
-def main() -> int:
+def main(*, on_ready: Callable[[int], None] | None = None) -> int:
     args = parse_args()
     host = choose_host(args)
     shared_dir = args.shared_dir.expanduser().resolve()
@@ -3962,7 +4347,7 @@ def main() -> int:
         if args.port is not None:
             print(
                 f"启动失败：指定端口 {args.port} 不可用，请更换端口"
-                "（例如 --port 8866）后重试。",
+                f"（例如 --port {FALLBACK_PORTS[1]}）后重试。",
                 file=sys.stderr,
             )
         else:
@@ -4056,6 +4441,8 @@ def main() -> int:
         pass  # 非主线程或平台不支持时忽略
 
     try:
+        if on_ready is not None:
+            on_ready(server.server_port)
         server.serve_forever()
     except KeyboardInterrupt:
         print("\n正在停止服务……")

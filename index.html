@@ -1358,6 +1358,110 @@
     #folderDialog [hidden], #pinForm [hidden], #accountLogout[hidden], #newFolder[hidden],
     #uploadCard[hidden], #batchDelete[hidden], .file-actions [hidden] { display:none !important; }
     #protectPill { display:none !important; }
+
+    .chat-pill { padding-right: 14px; }
+    .chat-glyph { width: 17px; height: 17px; flex: 0 0 17px; }
+    .chat-badge {
+      position: absolute; top: -5px; right: -5px; min-width: 18px; height: 18px;
+      display: grid; place-items: center; padding: 0 4px; border: 2px solid var(--nav);
+      border-radius: 999px; color: #fff; background: var(--red); font-size: 10px; line-height: 1;
+      font-variant-numeric: tabular-nums;
+    }
+    .chat-badge[hidden], .chat-unread[hidden], .chat-back[hidden] { display: none !important; }
+    .chat-backdrop { position: fixed; inset: 0; z-index: 62; background: rgba(0,0,0,.16); }
+    .chat-backdrop[hidden], .chat-panel[hidden] { display: none !important; }
+    .chat-panel {
+      position: fixed; z-index: 63; top: calc(58px + env(safe-area-inset-top));
+      right: max(16px, calc((100vw - 1120px) / 2 + 16px));
+      width: min(740px, calc(100vw - 32px)); height: min(620px, calc(100dvh - 74px));
+      display: flex; flex-direction: column; overflow: hidden; isolation: isolate;
+      color: var(--label); background: var(--surface-solid); border: 1px solid var(--edge-out);
+      border-radius: 12px; box-shadow: 0 22px 64px rgba(0,0,0,.28);
+    }
+    .chat-head, .chat-conversation-head {
+      min-height: 54px; display: flex; align-items: center; gap: 10px;
+      padding: 0 16px; border-bottom: .5px solid var(--separator);
+    }
+    .chat-head { justify-content: space-between; }
+    .chat-head-copy { min-width: 0; }
+    .chat-head h2 { margin: 0; font-size: 15px; font-weight: 700; }
+    .chat-head-status { margin-top: 2px; color: var(--secondary); font-size: 11px; }
+    .chat-close { font-size: 14px; }
+    .chat-layout { min-height: 0; flex: 1; display: grid; grid-template-columns: 220px minmax(0, 1fr); }
+    .chat-sidebar { min-width: 0; display: flex; flex-direction: column; border-right: .5px solid var(--separator); }
+    .chat-side-label { min-height: 38px; display: flex; align-items: center; justify-content: space-between; padding: 0 14px; color: var(--secondary); font-size: 11px; }
+    .chat-side-label span:last-child { font-variant-numeric: tabular-nums; }
+    .chat-conversation {
+      position: relative; width: 100%; min-height: 58px; display: flex; align-items: center; gap: 9px;
+      padding: 8px 12px; border: 0; border-left: 2px solid transparent; color: var(--label);
+      background: transparent; text-align: left; cursor: pointer; font: inherit;
+    }
+    .chat-conversation:hover { background: var(--card-hover); }
+    .chat-conversation.selected { background: var(--tint-fill); border-left-color: var(--tint); }
+    .chat-group-avatar { width: 30px; height: 30px; flex: 0 0 30px; display: grid; place-items: center; border-radius: 8px; color: var(--tint); background: var(--tint-fill); font-size: 12px; font-weight: 700; }
+    .chat-conversation-copy { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 4px; }
+    .chat-conversation-name { overflow: hidden; font-size: 13px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+    .chat-conversation-detail { overflow: hidden; color: var(--secondary); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+    .chat-unread { min-width: 18px; height: 18px; display: grid; place-items: center; padding: 0 5px; border-radius: 999px; color: #fff; background: var(--red); font-size: 10px; line-height: 1; }
+    .chat-peer-list { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; }
+    .chat-peer-row { min-height: 56px; }
+    .chat-peer-empty { padding: 16px 14px; color: var(--secondary); font-size: 12px; line-height: 1.5; }
+    .chat-state-dot { width: 8px; height: 8px; flex: 0 0 8px; border-radius: 50%; background: var(--tertiary); }
+    .chat-state-dot.online { background: var(--green); box-shadow: 0 0 0 3px rgba(52,199,89,.14); }
+    .chat-conversation-pane { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+    .chat-conversation-head { flex-shrink: 0; }
+    .chat-conversation-heading { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+    .chat-conversation-heading strong { overflow: hidden; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+    .chat-conversation-heading span { color: var(--secondary); font-size: 11px; }
+    .chat-back { width: 30px; height: 30px; flex: 0 0 30px; border: 0; border-radius: 8px; color: var(--tint); background: var(--tint-fill); font-size: 24px; line-height: 1; cursor: pointer; }
+    .chat-messages { min-height: 0; flex: 1; overflow-y: auto; padding: 14px 16px; overscroll-behavior: contain; }
+    .chat-older { display: block; min-height: 30px; margin: 0 auto 12px; padding: 4px 10px; border: 0; color: var(--tint); background: transparent; font: inherit; font-size: 11px; cursor: pointer; }
+    .chat-older:disabled { opacity: .5; cursor: default; }
+    .chat-empty { min-height: 100%; display: grid; place-items: center; padding: 20px; color: var(--secondary); font-size: 13px; text-align: center; }
+    .chat-message { display: flex; flex-direction: column; align-items: flex-start; margin-bottom: 14px; }
+    .chat-message.outgoing { align-items: flex-end; }
+    .chat-message-meta { display: flex; gap: 9px; margin: 0 3px 5px; color: var(--secondary); font-size: 10px; }
+    .chat-message-bubble { max-width: min(88%, 500px); padding: 8px 10px; border: 1px solid var(--edge-out); border-radius: 10px 10px 10px 3px; color: var(--label); background: var(--card-hover); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; white-space: pre-wrap; }
+    .chat-message-bubble.outbound { border-color: rgba(0,122,255,.22); border-radius: 10px 10px 3px 10px; background: var(--tint-fill); }
+    .chat-message-status { margin: 4px 2px 0; color: var(--secondary); font-size: 10px; text-align: right; overflow-wrap: anywhere; }
+    .chat-message-status.failed { color: var(--red); }
+    .chat-composer { flex: 0 0 auto; padding: 10px 12px 12px; border-top: .5px solid var(--separator); }
+    .chat-composer textarea { width: 100%; min-height: 54px; max-height: 120px; resize: vertical; padding: 8px 10px; border: 1px solid var(--edge-out); border-radius: 8px; outline: none; color: var(--label); background: var(--card); font: inherit; font-size: 13px; line-height: 1.45; }
+    .chat-composer textarea:focus { border-color: var(--tint); }
+    .chat-composer-footer { min-height: 30px; display: flex; align-items: center; gap: 10px; margin-top: 6px; color: var(--secondary); font-size: 10px; font-variant-numeric: tabular-nums; }
+    .chat-send-error { min-width: 0; flex: 1; overflow: hidden; color: var(--red); text-overflow: ellipsis; white-space: nowrap; }
+    .chat-send-error:empty { flex: 1; }
+    .chat-composer .btn { min-height: 30px; padding: 5px 14px; font-size: 12px; }
+    .chat-composer .btn:disabled { opacity: .5; cursor: not-allowed; }
+    .chat-readonly { padding: 12px 14px; border-top: .5px solid var(--separator); color: var(--secondary); font-size: 12px; }
+    .chat-readonly[hidden] { display: none; }
+    .chat-notices { position: fixed; z-index: 64; right: 20px; bottom: 24px; width: min(350px, calc(100vw - 24px)); display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
+    .chat-notice { display: flex; align-items: stretch; padding: 0; border: 1px solid var(--edge-out); border-radius: 8px; color: var(--label); background: var(--surface-solid); box-shadow: 0 10px 30px rgba(0,0,0,.2); text-align: left; cursor: pointer; pointer-events: auto; }
+    .chat-notice-accent { width: 3px; flex: 0 0 3px; background: var(--tint); }
+    .chat-notice-copy { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 5px; padding: 9px 11px; }
+    .chat-notice-title { overflow: hidden; font-size: 11px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+    .chat-notice-text { overflow: hidden; color: var(--secondary); font-size: 12px; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
+    .chat-notice-dismiss { width: 30px; flex: 0 0 30px; border: 0; color: var(--secondary); background: transparent; font-size: 17px; cursor: pointer; }
+    @media (max-width: 720px) {
+      .chat-panel { top: calc(54px + env(safe-area-inset-top)); left: 8px; right: 8px; width: auto; height: calc(100dvh - 62px - env(safe-area-inset-top)); border-radius: 12px; }
+      .chat-layout { grid-template-columns: minmax(0, 1fr); }
+      .chat-conversation-pane { display: none; }
+      .chat-layout.mobile-chat-active .chat-sidebar { display: none; }
+      .chat-layout.mobile-chat-active .chat-conversation-pane { display: flex; }
+      .chat-sidebar { border-right: 0; }
+      .chat-conversation-head { padding: 0 12px; }
+      .chat-messages { padding: 12px; }
+      .chat-message-bubble { max-width: 92%; }
+      .chat-notices { right: 12px; bottom: 18px; width: calc(100vw - 24px); }
+    }
+    @media (max-width: 560px) {
+      .chat-pill { width: 34px; min-width: 34px; height: 32px; justify-content: center; padding: 5px; }
+      .chat-label { display: none; }
+      .chat-badge { top: -6px; right: -6px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .chat-panel { animation: none; }
+    }
   </style>
 </head>
 <body>
@@ -1380,6 +1484,13 @@
         <button type="button" class="presence-pill is-solo" id="presencePill"
                 aria-haspopup="dialog" aria-controls="presenceDrawer" aria-expanded="false"
                 title="查看此刻在线的设备"><span class="presence-dot" aria-hidden="true"></span><span id="presencePillText">本机</span></button>
+        <button type="button" class="presence-pill chat-pill" id="chatPill"
+                aria-haspopup="dialog" aria-controls="chatPanel" aria-expanded="false"
+                title="打开局域网聊天" aria-label="打开局域网聊天">
+          <svg class="chat-glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H6l-3 2v-6.5A7.5 7.5 0 1 1 20 11.5Z"/><path d="M8 11h.01M12 11h.01M16 11h.01"/></svg>
+          <span class="chat-label">聊天</span>
+          <span class="chat-badge" id="chatBadge" hidden></span>
+        </button>
         <button type="button" hidden class="presence-pill protect-pill" id="protectPill"
                 aria-haspopup="dialog" aria-controls="protectDrawer" aria-expanded="false"
                 title="访问保护"><span class="protect-glyph"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></span><span id="protectPillText"><span class="protect-long">保护 · 关</span><span class="protect-short">关</span></span></button>
@@ -1649,6 +1760,43 @@
       <div class="qr-enlarge-tip">再次点击空白处关闭</div>
     </div>
   </div>
+
+  <div class="chat-backdrop" id="chatBackdrop" hidden></div>
+  <section class="chat-panel" id="chatPanel" role="dialog" aria-modal="false"
+           aria-labelledby="chatTitle" hidden>
+    <header class="chat-head">
+      <div class="chat-head-copy">
+        <h2 id="chatTitle">局域网聊天</h2>
+        <div class="chat-head-status" id="chatHeadStatus">连接中…</div>
+      </div>
+      <button type="button" class="presence-close chat-close" id="chatClose" aria-label="关闭聊天">✕</button>
+    </header>
+    <div class="chat-layout" id="chatLayout">
+      <aside class="chat-sidebar" aria-label="聊天会话">
+        <div class="chat-side-label"><span>会话</span><span id="chatPeerCount">0 台在线</span></div>
+        <button type="button" class="chat-conversation chat-group" id="chatGroupButton">
+          <span class="chat-group-avatar" aria-hidden="true">全</span>
+          <span class="chat-conversation-copy"><span class="chat-conversation-name">全体群聊</span><span class="chat-conversation-detail">在线设备</span></span>
+          <span class="chat-unread" id="chatGroupUnread" hidden></span>
+        </button>
+        <div class="chat-peer-list" id="chatPeerList"></div>
+      </aside>
+      <section class="chat-conversation-pane" aria-label="消息会话">
+        <header class="chat-conversation-head">
+          <button type="button" class="chat-back" id="chatBack" aria-label="返回会话列表" hidden>‹</button>
+          <span class="chat-state-dot" id="chatConversationDot" aria-hidden="true"></span>
+          <div class="chat-conversation-heading"><strong id="chatConversationTitle">全体群聊</strong><span id="chatConversationStatus">等待在线设备</span></div>
+        </header>
+        <div class="chat-messages" id="chatMessages" aria-live="polite" aria-relevant="additions text"></div>
+        <form class="chat-composer" id="chatComposer">
+          <textarea id="chatInput" rows="2" maxlength="2000" aria-label="聊天消息" placeholder="输入消息，Enter 发送，Shift + Enter 换行"></textarea>
+          <div class="chat-composer-footer"><span id="chatInputCount">0 / 2000</span><span class="chat-send-error" id="chatSendError" role="status"></span><button class="btn btn-filled" id="chatSend" type="submit">发送</button></div>
+        </form>
+        <div class="chat-readonly" id="chatReadonly" hidden>访客只读，无法发送消息。</div>
+      </section>
+    </div>
+  </section>
+  <div class="chat-notices" id="chatNotices" aria-live="polite"></div>
 
   <div class="toast" id="toast" hidden></div>
   <button type="button" class="new-file-toast" id="newFileToast" hidden aria-live="polite">
@@ -3179,6 +3327,7 @@
     async function pumpUploadQueue() {
       if (queuePumpRunning) return;
       queuePumpRunning = true;
+      let completedAny = false;
       cancelProgressReset();
       elements.progress.style.display = 'block';
       try {
@@ -3204,6 +3353,9 @@
               job.status = 'done';
               job.percent = 100;
               paintProgress(job.name, 100, job.size, job.size, 'ok');
+              completedAny = true;
+              const completedIndex = uploadQueue.findIndex(item => item.id === job.id);
+              if (completedIndex >= 0) uploadQueue.splice(completedIndex, 1);
             }
           } catch (error) {
             if (job.cancelled || (error && error.code === 'UPLOAD_CANCELLED') ||
@@ -3236,7 +3388,7 @@
           pumpUploadQueue();
         } else if (failed) {
           scheduleProgressReset(4000);
-        } else if (uploadQueue.some(j => j.status === 'done')) {
+        } else if (completedAny) {
           elements.status.textContent = '上传完成';
           elements.fill.className = 'fill ok';
           scheduleProgressReset(900);
@@ -4783,6 +4935,7 @@
     function protectOpen() {
       if (typeof presenceClose === 'function') presenceClose();
       if (typeof qrClose === 'function') qrClose(true);
+      if (typeof chatClose === 'function') chatClose(true);
       renderProtect();
       protectEls.drawer.hidden = false;
       protectEls.backdrop.hidden = false;
@@ -5346,6 +5499,7 @@
     function presenceOpen() {
       if (typeof protectClose === 'function') protectClose(true);
       if (typeof qrClose === 'function') qrClose(true);
+      if (typeof chatClose === 'function') chatClose(true);
       presenceEls.drawer.hidden = false;
       presenceEls.backdrop.hidden = false;
       presenceEls.pill.setAttribute('aria-expanded', 'true');
@@ -5426,6 +5580,7 @@
     function qrOpen() {
       if (typeof presenceClose === 'function') presenceClose();
       if (typeof protectClose === 'function') protectClose(true);
+      if (typeof chatClose === 'function') chatClose(true);
       qrEnsureDrawn();
       qrEls.drawer.hidden = false;
       qrEls.backdrop.hidden = false;
@@ -5473,6 +5628,523 @@
       }
     }
 
+    const chatEls = {
+      pill: document.getElementById('chatPill'),
+      badge: document.getElementById('chatBadge'),
+      backdrop: document.getElementById('chatBackdrop'),
+      panel: document.getElementById('chatPanel'),
+      close: document.getElementById('chatClose'),
+      layout: document.getElementById('chatLayout'),
+      headStatus: document.getElementById('chatHeadStatus'),
+      peerCount: document.getElementById('chatPeerCount'),
+      groupButton: document.getElementById('chatGroupButton'),
+      groupUnread: document.getElementById('chatGroupUnread'),
+      peerList: document.getElementById('chatPeerList'),
+      back: document.getElementById('chatBack'),
+      conversationDot: document.getElementById('chatConversationDot'),
+      conversationTitle: document.getElementById('chatConversationTitle'),
+      conversationStatus: document.getElementById('chatConversationStatus'),
+      messages: document.getElementById('chatMessages'),
+      composer: document.getElementById('chatComposer'),
+      input: document.getElementById('chatInput'),
+      inputCount: document.getElementById('chatInputCount'),
+      send: document.getElementById('chatSend'),
+      sendError: document.getElementById('chatSendError'),
+      readonly: document.getElementById('chatReadonly'),
+      notices: document.getElementById('chatNotices')
+    };
+    const CHAT_POLL_INTERVAL = 5000;
+    const CHAT_PAGE_SIZE = 50;
+    const chatState = {
+      started: false, timer: null, polling: false, available: false, open: false,
+      localNodeId: null, nickname: '', nodes: [], onlineCount: 0, unreadCount: 0,
+      unreadByConversation: {}, activeConversationId: 'ALL', activeNodeId: null,
+      messagesByConversation: new Map(), cursors: new Map(), loadingConversations: new Set(),
+      sending: false, noticed: new Set(), notices: [], stickToBottom: true
+    };
+
+    function chatUpdateBadge() {
+      const count = Number(chatState.unreadCount || 0);
+      chatEls.badge.hidden = count <= 0;
+      chatEls.badge.textContent = count > 99 ? '99+' : String(count);
+      chatEls.pill.setAttribute('aria-label', count ? `局域网聊天，${count} 条未读` : '打开局域网聊天');
+    }
+
+    function chatPeerForConversation(conversationId = chatState.activeConversationId) {
+      return chatState.nodes.find(node => node.conversationId === conversationId) || null;
+    }
+
+    function chatSetUnread(element, count) {
+      const value = Number(count || 0);
+      element.hidden = value <= 0;
+      element.textContent = value > 99 ? '99+' : String(value);
+    }
+
+    function chatRenderPeers() {
+      const active = chatState.activeConversationId;
+      const focusedRow = document.activeElement?.closest?.('.chat-peer-row');
+      const focusedNodeId = focusedRow?.dataset.nodeId || null;
+      const groupUnread = Number(chatState.unreadByConversation.ALL || 0);
+      chatEls.groupButton.classList.toggle('selected', active === 'ALL');
+      chatEls.groupButton.querySelector('.chat-conversation-detail').textContent = `${chatState.onlineCount} 台在线`;
+      chatSetUnread(chatEls.groupUnread, groupUnread);
+      chatEls.peerCount.textContent = `${chatState.onlineCount} 台在线`;
+      chatEls.peerList.replaceChildren();
+
+      if (!chatState.nodes.length) {
+        const empty = document.createElement('div');
+        empty.className = 'chat-peer-empty';
+        empty.textContent = chatState.available ? '其他设备上线后会出现在这里' : '正在连接聊天服务…';
+        chatEls.peerList.appendChild(empty);
+        return;
+      }
+
+      for (const peer of chatState.nodes) {
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'chat-conversation chat-peer-row';
+        row.dataset.nodeId = peer.nodeId;
+        row.classList.toggle('selected', active === peer.conversationId);
+        const dot = document.createElement('span');
+        dot.className = `chat-state-dot${peer.online ? ' online' : ''}`;
+        dot.setAttribute('aria-hidden', 'true');
+        const copy = document.createElement('span');
+        copy.className = 'chat-conversation-copy';
+        const name = document.createElement('span');
+        name.className = 'chat-conversation-name';
+        name.textContent = peer.nickname || peer.ip || '未命名设备';
+        const detail = document.createElement('span');
+        detail.className = 'chat-conversation-detail';
+        detail.textContent = `${peer.ip || '未知 IP'} · ${peer.online ? '在线' : '离线'}`;
+        copy.append(name, detail);
+        const unread = document.createElement('span');
+        unread.className = 'chat-unread';
+        chatSetUnread(unread, peer.unreadCount);
+        row.append(dot, copy, unread);
+        row.addEventListener('click', () => chatSelectConversation(peer.conversationId, peer.nodeId));
+        chatEls.peerList.appendChild(row);
+      }
+      if (focusedNodeId) {
+        [...chatEls.peerList.querySelectorAll('.chat-peer-row')]
+          .find(row => row.dataset.nodeId === focusedNodeId)
+          ?.focus({ preventScroll: true });
+      }
+    }
+
+    function chatRenderHeader() {
+      const isGroup = chatState.activeConversationId === 'ALL';
+      const peer = isGroup ? null : chatPeerForConversation();
+      chatEls.conversationTitle.textContent = isGroup ? '全体群聊' : (peer?.nickname || '电脑会话');
+      chatEls.conversationStatus.textContent = isGroup
+        ? `${chatState.onlineCount} 台电脑在线，消息发给当前在线设备`
+        : peer ? `${peer.ip || '未知 IP'} · ${peer.online ? '在线' : '离线'}` : '设备不在列表中';
+      chatEls.conversationDot.classList.toggle('online', isGroup ? chatState.onlineCount > 0 : peer?.online === true);
+      chatEls.headStatus.textContent = chatState.available
+        ? `${chatState.nickname || '本机'} · ${chatState.onlineCount + 1} 台设备在线`
+        : '聊天服务暂不可用';
+      chatEls.layout.classList.toggle('mobile-chat-active', !!chatState.mobileConversationOpen);
+      chatEls.back.hidden = !chatState.mobileConversationOpen;
+    }
+
+    function chatRenderControls() {
+      const isGuest = isGuestRole();
+      const isGroup = chatState.activeConversationId === 'ALL';
+      const peer = isGroup ? null : chatPeerForConversation();
+      const onlineTarget = isGroup ? chatState.onlineCount > 0 : peer?.online === true;
+      const canSend = chatState.available && !isGuest && onlineTarget;
+      chatEls.composer.hidden = isGuest;
+      chatEls.readonly.hidden = !isGuest;
+      chatEls.input.disabled = !canSend || chatState.sending;
+      chatEls.send.disabled = !canSend || chatState.sending || !chatEls.input.value.trim();
+      chatEls.send.textContent = chatState.sending ? '发送中…' : '发送';
+      chatEls.inputCount.textContent = `${chatEls.input.value.length} / 2000`;
+      chatEls.input.placeholder = isGuest ? '访客只读，无法发送消息'
+        : !chatState.available ? '聊天服务暂不可用'
+          : !onlineTarget ? (isGroup ? '没有其他在线设备' : '对方离线')
+            : '输入消息，Enter 发送，Shift + Enter 换行';
+    }
+
+    function chatTime(timestamp) {
+      if (!timestamp) return '';
+      return new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    }
+
+    function chatStatusText(message) {
+      if (message.status === 'FAILED') return message.reason || '发送失败';
+      if (message.scope === 'ALL') {
+        const delivered = (message.deliveries || []).length;
+        return delivered ? `已发送给 ${delivered} 台在线设备` : '没有在线接收设备';
+      }
+      return message.status === 'DELIVERED' ? '已送达' : (message.reason || '发送中');
+    }
+
+    function chatRenderMessages(conversationId = chatState.activeConversationId, olderAnchor = null) {
+      if (conversationId !== chatState.activeConversationId) return;
+      const list = chatEls.messages;
+      const previousHeight = olderAnchor?.height ?? list.scrollHeight;
+      const previousTop = olderAnchor?.top ?? list.scrollTop;
+      const wasNearBottom = chatState.stickToBottom || list.scrollHeight - list.scrollTop - list.clientHeight < 48;
+      const messages = chatState.messagesByConversation.get(conversationId) || [];
+      list.replaceChildren();
+      if (chatState.cursors.has(conversationId)) {
+        const older = document.createElement('button');
+        older.type = 'button';
+        older.className = 'chat-older';
+        older.disabled = chatState.loadingConversations.has(conversationId);
+        older.textContent = older.disabled ? '正在读取…' : '查看更早消息';
+        older.addEventListener('click', () => chatLoadOlder(conversationId));
+        list.appendChild(older);
+      }
+      if (chatState.loadingConversations.has(conversationId) && !messages.length) {
+        const loading = document.createElement('div');
+        loading.className = 'chat-empty';
+        loading.textContent = '正在读取消息…';
+        list.appendChild(loading);
+        return;
+      }
+      if (!messages.length) {
+        const empty = document.createElement('div');
+        empty.className = 'chat-empty';
+        empty.textContent = conversationId === 'ALL' ? '向在线设备发送第一条消息' : '开始与这台设备聊天';
+        list.appendChild(empty);
+        return;
+      }
+      for (const message of messages) {
+        const article = document.createElement('article');
+        article.className = `chat-message${message.incoming ? '' : ' outgoing'}`;
+        const meta = document.createElement('div');
+        meta.className = 'chat-message-meta';
+        const sender = document.createElement('span');
+        sender.textContent = message.incoming
+          ? (message.scope === 'ALL' && message.fromIp
+            ? `${message.fromUserName || '设备'} · ${message.fromIp}`
+            : (message.fromUserName || message.fromIp || '设备'))
+          : '我';
+        const time = document.createElement('time');
+        time.textContent = chatTime(message.createdAt);
+        meta.append(sender, time);
+        const bubble = document.createElement('div');
+        bubble.className = `chat-message-bubble${message.incoming ? '' : ' outbound'}`;
+        bubble.textContent = message.text;
+        article.append(meta, bubble);
+        if (!message.incoming) {
+          const status = document.createElement('div');
+          status.className = `chat-message-status${message.status === 'FAILED' ? ' failed' : ''}`;
+          status.textContent = chatStatusText(message);
+          article.appendChild(status);
+        }
+        list.appendChild(article);
+      }
+      if (olderAnchor) list.scrollTop = list.scrollHeight - previousHeight + previousTop;
+      else if (wasNearBottom) list.scrollTop = list.scrollHeight;
+    }
+
+    function chatRender() {
+      chatUpdateBadge();
+      chatRenderPeers();
+      chatRenderHeader();
+      chatRenderControls();
+    }
+
+    async function chatRequest(url, options = {}) {
+      const response = await fetch(url, {
+        cache: 'no-store', credentials: 'same-origin', ...options,
+        headers: { ...(options.headers || {}) }
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const error = new Error(data.message || `HTTP ${response.status}`);
+        error.status = response.status;
+        throw error;
+      }
+      return data;
+    }
+
+    function chatAddNotice(message) {
+      if (!message?.incoming || !message.messageId || chatState.noticed.has(message.messageId)) return;
+      chatState.noticed.add(message.messageId);
+      if (chatState.noticed.size > 1000) chatState.noticed.delete(chatState.noticed.values().next().value);
+      if (chatState.notices.some(item => item.messageId === message.messageId)) return;
+      const notice = { ...message, timer: null };
+      chatState.notices.push(notice);
+      chatState.notices = chatState.notices.slice(-3);
+      notice.timer = setTimeout(() => chatDismissNotice(message.messageId), 8000);
+      chatRenderNotices();
+    }
+
+    function chatDismissNotice(messageId) {
+      const notice = chatState.notices.find(item => item.messageId === messageId);
+      if (notice?.timer) clearTimeout(notice.timer);
+      chatState.notices = chatState.notices.filter(item => item.messageId !== messageId);
+      chatRenderNotices();
+    }
+
+    function chatClearNotices(conversationId) {
+      for (const notice of chatState.notices.filter(item => item.conversationId === conversationId)) {
+        chatDismissNotice(notice.messageId);
+      }
+    }
+
+    function chatRenderNotices() {
+      chatEls.notices.replaceChildren();
+      for (const notice of chatState.notices) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'chat-notice';
+        const accent = document.createElement('span');
+        accent.className = 'chat-notice-accent';
+        const copy = document.createElement('span');
+        copy.className = 'chat-notice-copy';
+        const title = document.createElement('span');
+        title.className = 'chat-notice-title';
+        title.textContent = notice.scope === 'ALL' ? `全体群聊 · ${notice.fromUserName || '设备'}` : (notice.fromUserName || notice.fromIp || '设备');
+        const body = document.createElement('span');
+        body.className = 'chat-notice-text';
+        body.textContent = notice.text;
+        copy.append(title, body);
+        button.append(accent, copy);
+        button.addEventListener('click', () => {
+          chatDismissNotice(notice.messageId);
+          chatOpenConversation(notice.conversationId, notice.scope === 'ALL' ? null : notice.fromUserId);
+        });
+        chatEls.notices.appendChild(button);
+      }
+    }
+
+    function chatApplySnapshot(data) {
+      chatState.available = true;
+      chatState.localNodeId = data.localNodeId || null;
+      chatState.nickname = data.nickname || '';
+      chatState.nodes = Array.isArray(data.nodes) ? data.nodes : [];
+      chatState.onlineCount = Number(data.onlineCount || 0);
+      chatState.unreadCount = Number(data.unreadCount || 0);
+      chatState.unreadByConversation = data.unreadByConversation && typeof data.unreadByConversation === 'object'
+        ? data.unreadByConversation : {};
+      for (const message of data.recentUnread || []) {
+        if (!message?.messageId) continue;
+        if (chatState.open && chatState.activeConversationId === message.conversationId) {
+          chatState.noticed.add(message.messageId);
+        } else chatAddNotice(message);
+      }
+      chatRender();
+    }
+
+    async function chatLoadHistory(conversationId, before = null) {
+      if (chatState.loadingConversations.has(conversationId)) return;
+      const current = chatState.messagesByConversation.get(conversationId) || [];
+      const anchor = before != null && conversationId === chatState.activeConversationId
+        ? { height: chatEls.messages.scrollHeight, top: chatEls.messages.scrollTop } : null;
+      const previousCursor = chatState.cursors.get(conversationId);
+      let shouldRender = !current.length || before != null;
+      chatState.loadingConversations.add(conversationId);
+      if (shouldRender) chatRenderMessages(conversationId);
+      const params = new URLSearchParams({ conversationId, limit: String(CHAT_PAGE_SIZE) });
+      if (before != null) params.set('before', String(before));
+      try {
+        const page = await chatRequest(`/api/chat/history?${params}`);
+        const combined = new Map(current.map(message => [message.messageId, message]));
+        for (const message of (page.items || []).slice().reverse()) {
+          combined.set(message.messageId, { ...combined.get(message.messageId), ...message });
+        }
+        const items = [...combined.values()].sort((a, b) => a.order - b.order);
+        if (items.length > 500) items.splice(0, items.length - 500);
+        chatState.messagesByConversation.set(conversationId, items);
+        if (page.nextBefore != null) chatState.cursors.set(conversationId, page.nextBefore);
+        else if (before != null || !current.length) chatState.cursors.delete(conversationId);
+        const changed = items.length !== current.length || items.some((item, index) =>
+          JSON.stringify(item) !== JSON.stringify(current[index]));
+        shouldRender = shouldRender || changed || previousCursor !== chatState.cursors.get(conversationId);
+      } catch (error) {
+        if (error.status !== 401 && error.status !== 403) {
+          chatState.available = false;
+          chatEls.headStatus.textContent = error.message || '无法读取聊天记录';
+        }
+      } finally {
+        chatState.loadingConversations.delete(conversationId);
+        if (shouldRender) chatRenderMessages(conversationId, anchor);
+        if (conversationId === chatState.activeConversationId) chatRenderControls();
+      }
+    }
+
+    async function chatLoadOlder(conversationId) {
+      const cursor = chatState.cursors.get(conversationId);
+      if (cursor == null) return;
+      await chatLoadHistory(conversationId, cursor);
+    }
+
+    async function chatMarkRead(conversationId) {
+      try {
+        const data = await chatRequest('/api/chat/read', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ conversationId })
+        });
+        chatState.unreadCount = Number(data.unreadCount || 0);
+        chatState.unreadByConversation = data.unreadByConversation || {};
+        const messages = chatState.messagesByConversation.get(conversationId) || [];
+        chatState.messagesByConversation.set(conversationId, messages.map(message =>
+          message.incoming ? { ...message, read: true } : message));
+        chatClearNotices(conversationId);
+        chatRender();
+      } catch (error) {
+        if (error.status !== 401 && error.status !== 403) console.warn('标记聊天已读失败', error.message);
+      }
+    }
+
+    async function chatPoll() {
+      if (!chatState.started || chatState.polling || document.visibilityState === 'hidden') return;
+      chatState.polling = true;
+      try {
+        const snapshot = await chatRequest('/api/chat/nodes');
+        chatApplySnapshot(snapshot);
+        if (chatState.open) {
+          const conversationId = chatState.activeConversationId;
+          await chatLoadHistory(conversationId);
+          if (Number(chatState.unreadByConversation[conversationId] || 0) > 0) {
+            await chatMarkRead(conversationId);
+          }
+        }
+      } catch (error) {
+        if (error.status !== 401 && error.status !== 403) {
+          chatState.available = false;
+          chatEls.headStatus.textContent = '聊天服务暂不可用';
+          chatRenderPeers();
+          chatRenderControls();
+        }
+      } finally {
+        chatState.polling = false;
+      }
+    }
+
+    function chatSchedule() {
+      clearInterval(chatState.timer);
+      chatState.timer = null;
+      if (chatState.started && document.visibilityState !== 'hidden') {
+        chatState.timer = setInterval(chatPoll, CHAT_POLL_INTERVAL);
+      }
+    }
+
+    function chatStart() {
+      if (chatState.started) return;
+      chatState.started = true;
+      chatPoll();
+      chatSchedule();
+    }
+
+    function chatClose(noFocus = false) {
+      if (!chatState.open && chatEls.panel.hidden) return;
+      chatState.open = false;
+      chatState.mobileConversationOpen = false;
+      chatEls.panel.hidden = true;
+      chatEls.backdrop.hidden = true;
+      chatEls.pill.setAttribute('aria-expanded', 'false');
+      chatRenderHeader();
+      if (!noFocus) chatEls.pill.focus({ preventScroll: true });
+    }
+
+    function chatShow() {
+      if (chatState.open) return;
+      if (typeof presenceClose === 'function') presenceClose();
+      if (typeof protectClose === 'function') protectClose(true);
+      if (typeof qrClose === 'function') qrClose(true);
+      chatState.open = true;
+      chatState.mobileConversationOpen = false;
+      chatEls.panel.hidden = false;
+      chatEls.backdrop.hidden = false;
+      chatEls.pill.setAttribute('aria-expanded', 'true');
+      chatRender();
+      chatRenderMessages();
+      chatPoll();
+      chatEls.close.focus({ preventScroll: true });
+    }
+
+    function chatOpenConversation(conversationId, nodeId = null) {
+      chatShow();
+      chatState.activeConversationId = conversationId || 'ALL';
+      chatState.activeNodeId = nodeId;
+      if (!nodeId && conversationId !== 'ALL') {
+        chatState.activeNodeId = chatPeerForConversation(conversationId)?.nodeId || null;
+      }
+      chatState.mobileConversationOpen = true;
+      chatState.stickToBottom = true;
+      chatClearNotices(conversationId);
+      chatRender();
+      chatRenderMessages();
+      if (window.matchMedia('(max-width: 720px)').matches) {
+        requestAnimationFrame(() => chatEls.back.focus({ preventScroll: true }));
+      }
+      chatLoadHistory(conversationId);
+      chatPoll();
+    }
+
+    function chatSelectConversation(conversationId, nodeId = null) {
+      chatOpenConversation(conversationId, nodeId);
+    }
+
+    async function chatSubmit(event) {
+      event.preventDefault();
+      if (isGuestRole()) { showToast('访客只读，无法发送消息'); return; }
+      const text = chatEls.input.value.trim();
+      if (!text || chatState.sending) return;
+      const conversationId = chatState.activeConversationId;
+      const peer = chatPeerForConversation(conversationId);
+      const scope = conversationId === 'ALL' ? 'ALL' : 'DIRECT';
+      if (scope === 'DIRECT' && !peer?.online) return;
+      chatState.sending = true;
+      chatEls.sendError.textContent = '';
+      chatRenderControls();
+      try {
+        const message = await chatRequest('/api/chat/send', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ scope, targetNodeId: scope === 'DIRECT' ? peer.nodeId : null, text })
+        });
+        const current = chatState.messagesByConversation.get(message.conversationId) || [];
+        chatState.messagesByConversation.set(message.conversationId, [...current.filter(item => item.messageId !== message.messageId), message].sort((a, b) => a.order - b.order));
+        chatEls.input.value = '';
+        chatState.stickToBottom = true;
+        chatRenderMessages(message.conversationId);
+        chatEls.inputCount.textContent = '0 / 2000';
+        chatPoll();
+      } catch (error) {
+        chatEls.sendError.textContent = error.message || '消息发送失败';
+      } finally {
+        chatState.sending = false;
+        chatRenderControls();
+      }
+    }
+
+    function chatStop() {
+      chatState.started = false;
+      clearInterval(chatState.timer);
+      chatState.timer = null;
+      chatClose(true);
+      for (const notice of chatState.notices) if (notice.timer) clearTimeout(notice.timer);
+      chatState.notices = [];
+      chatRenderNotices();
+    }
+
+    chatEls.pill.addEventListener('click', () => chatState.open ? chatClose() : chatShow());
+    chatEls.close.addEventListener('click', () => chatClose());
+    chatEls.backdrop.addEventListener('click', () => chatClose());
+    chatEls.groupButton.addEventListener('click', () => chatOpenConversation('ALL'));
+    chatEls.back.addEventListener('click', () => {
+      chatState.mobileConversationOpen = false;
+      chatRenderHeader();
+      chatEls.peerList.querySelector('.selected')?.focus({ preventScroll: true });
+    });
+    chatEls.composer.addEventListener('submit', chatSubmit);
+    chatEls.input.addEventListener('input', chatRenderControls);
+    chatEls.input.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+      event.preventDefault();
+      chatEls.composer.requestSubmit();
+    });
+    chatEls.messages.addEventListener('scroll', () => {
+      chatState.stickToBottom = chatEls.messages.scrollHeight - chatEls.messages.scrollTop - chatEls.messages.clientHeight < 48;
+    });
+    document.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && chatState.open) chatClose();
+    });
+
     function presenceSchedule() {
       clearInterval(presenceState.timer);
       presenceState.timer = null;
@@ -5485,12 +6157,14 @@
       presenceState.started = true;
       presenceHeartbeat();
       presenceSchedule();
+      chatStart();
       if (presenceState.bound) return;   // 门禁重登后再次 start：监听只绑一次
       presenceState.bound = true;
       document.addEventListener('visibilitychange', () => {
         if (!presenceState.started) return;
-        if (document.visibilityState === 'visible') presenceHeartbeat();
+        if (document.visibilityState === 'visible') { presenceHeartbeat(); chatPoll(); }
         presenceSchedule();
+        chatSchedule();
       });
       // 关页/刷新时主动下线（服务端支持 leave:true），失败无妨，TTL 兜底
       window.addEventListener('pagehide', () => {
@@ -5505,6 +6179,7 @@
     function stopPresence() {
       presenceState.started = false;
       presenceSchedule();
+      chatStop();
       presenceClose();
     }
     // 未登录/启动前：胶囊先显示本机，不发请求

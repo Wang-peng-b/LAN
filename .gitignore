@@ -1,0 +1,7 @@
+/shared/
+/python/
+/logs/
+/dist/
+/LAN Transfer.exe
+/__pycache__/
+*.py[cod]
