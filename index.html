@@ -2115,7 +2115,8 @@
     let filesRequestId = 0;
     let lastFilesEpoch = null;          // null = 首屏只记不弹
     let filesPollTimer = null;
-    const FILES_POLL_MS = 10000;        // ≤15s；可见时轮询感知新文件
+    const FILES_POLL_MS = 10000;
+    const FILES_DISK_SCAN_MS = 60000;   // 共享目录中直接发生的磁盘变动
     window.__suppressNewFileToastOnce = false;
 
     const newFileToast = document.getElementById('newFileToast');
@@ -2373,15 +2374,8 @@
     }
 
     function startFilesPolling() {
-      if (filesPollTimer) return;
-      filesPollTimer = setInterval(() => {
-        if (document.hidden) return;
-        if (document.body.classList.contains('pin-locked')) return;
-        fetchFiles();
-      }, FILES_POLL_MS);
-      document.addEventListener('visibilitychange', () => {
-        if (!document.hidden && !document.body.classList.contains('pin-locked')) fetchFiles();
-      });
+      clearInterval(filesPollTimer);
+      filesPollTimer = setInterval(() => requestLiveRefresh('files'), liveUpdatesReady ? FILES_DISK_SCAN_MS : FILES_POLL_MS);
     }
 
     function makeMessage(text, className) {
@@ -4444,10 +4438,10 @@
         if (requestId !== clipRequestId) return;
         if (resp.status === 304) { setClipHint(); return; }
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        clipEtag = resp.headers.get('ETag');
         const data = await resp.json();
         if (requestId !== clipRequestId) return;
         renderClipboard(data.items || []);
+        clipEtag = resp.headers.get('ETag');
         setClipHint();
       } catch (e) {
         if (requestId === clipRequestId) setClipHint('刷新失败');
@@ -4516,22 +4510,17 @@
       }
     }
 
-    /* 实时刷新：3 秒轮询 + ETag（无变化时只回 304，约 200 字节）。
-       页面切到后台就停轮询，切回来立刻拉一次。 */
+    /* 实时连接不可用时，继续用 3 秒轮询和 ETag。 */
     function startClipPolling() {
       if (clipTimer) return;
       clipTimer = setInterval(() => {
-        if (document.hidden) return;
-        fetchClipboard();
+        requestLiveRefresh('clipboard');
       }, CLIP_POLL_MS);
     }
     function stopClipPolling() {
       if (clipTimer) clearInterval(clipTimer);
       clipTimer = null;
     }
-    document.addEventListener('visibilitychange', () => {
-      if (clipTimer && !document.hidden) fetchClipboard();
-    });
 
     document.getElementById('clipboardSend').addEventListener('click', sendClipboard);
 
@@ -5134,7 +5123,7 @@
       authRequired = true;
       const resetNeeded = currentUser && !document.body.classList.contains('pin-locked');
       document.body.classList.add('pin-locked');
-      stopClipPolling();
+      stopLiveUpdates();
       if (resetNeeded) accountReset = resetAccountState().then(() => {
         currentUser = null;
       });
@@ -5160,11 +5149,8 @@
       fetchConfig();
       cleanDownloadCache();
       pruneResumeEntries();
-      fetchFiles();
-      startFilesPolling();
-      fetchClipboard();
-      startClipPolling();
       startPresence();
+      startLiveUpdates();
     }
 
     async function checkAuthAndBoot() {
@@ -5356,6 +5342,8 @@
     }
     function presenceApply(data) {
       if (!data || typeof data !== 'object') throw new Error('bad presence payload');
+      if (data.serverTime && data.serverTime < (presenceState.serverTime || 0)) return;
+      presenceState.serverTime = data.serverTime;
       const selfId = (data.self && data.self.id) || presenceClientId();
       presenceState.selfId = selfId;
       if (data.self && data.self.id && data.self.id !== presenceStore(PRESENCE_ID_KEY)) presenceStore(PRESENCE_ID_KEY, data.self.id);
@@ -5379,10 +5367,11 @@
       presenceState.count = 1;
       presenceRender();
     }
-    async function presenceRequest(method, body) {
+    async function presenceRequest(method, body, clientId = null) {
       const opts = { method, cache: 'no-store', headers: {} };
       if (body) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
-      const r = await fetch('/api/presence', opts);
+      const url = clientId ? `/api/presence?id=${encodeURIComponent(clientId)}` : '/api/presence';
+      const r = await fetch(url, opts);
       if (!r.ok) {
         const err = new Error('presence ' + r.status);
         err.status = r.status;
@@ -5403,6 +5392,14 @@
         if (err && err.status === 400) return { ok: false, rejected: true, message: err.serverMessage };
         if (!(err && (err.status === 401 || err.status === 403))) presenceFallback();
         return { ok: false };
+      }
+    }
+    async function refreshPresence() {
+      try {
+        const data = await presenceRequest('GET', null, presenceClientId());
+        if (presenceState.started) presenceApply(data);
+      } catch (_) {
+        // 心跳失败路径负责更新在线状态。
       }
     }
     function presenceRender() {
@@ -5656,10 +5653,10 @@
     const CHAT_POLL_INTERVAL = 5000;
     const CHAT_PAGE_SIZE = 50;
     const chatState = {
-      started: false, timer: null, polling: false, available: false, open: false,
+      started: false, timer: null, available: false, open: false,
       localNodeId: null, nickname: '', nodes: [], onlineCount: 0, unreadCount: 0,
       unreadByConversation: {}, activeConversationId: 'ALL', activeNodeId: null,
-      messagesByConversation: new Map(), cursors: new Map(), loadingConversations: new Set(),
+      messagesByConversation: new Map(), cursors: new Map(), loadingConversations: new Set(), refreshAfterHistory: new Set(),
       sending: false, noticed: new Set(), notices: [], stickToBottom: true
     };
 
@@ -5942,7 +5939,8 @@
       if (before != null) params.set('before', String(before));
       try {
         const page = await chatRequest(`/api/chat/history?${params}`);
-        const combined = new Map(current.map(message => [message.messageId, message]));
+        const latest = chatState.messagesByConversation.get(conversationId) || [];
+        const combined = new Map(latest.map(message => [message.messageId, message]));
         for (const message of (page.items || []).slice().reverse()) {
           combined.set(message.messageId, { ...combined.get(message.messageId), ...message });
         }
@@ -5961,6 +5959,7 @@
         }
       } finally {
         chatState.loadingConversations.delete(conversationId);
+        if (chatState.refreshAfterHistory.delete(conversationId)) chatPoll();
         if (shouldRender) chatRenderMessages(conversationId, anchor);
         if (conversationId === chatState.activeConversationId) chatRenderControls();
       }
@@ -5990,16 +5989,25 @@
       }
     }
 
-    async function chatPoll() {
-      if (!chatState.started || chatState.polling || document.visibilityState === 'hidden') return;
-      chatState.polling = true;
+    function chatPoll() {
+      requestLiveRefresh('chat');
+    }
+
+    async function refreshChat() {
+      if (!chatState.started) return;
       try {
         const snapshot = await chatRequest('/api/chat/nodes');
+        if (!chatState.started) return;
         chatApplySnapshot(snapshot);
         if (chatState.open) {
           const conversationId = chatState.activeConversationId;
+          if (chatState.loadingConversations.has(conversationId)) {
+            chatState.refreshAfterHistory.add(conversationId);
+            return;
+          }
           await chatLoadHistory(conversationId);
-          if (Number(chatState.unreadByConversation[conversationId] || 0) > 0) {
+          if (chatState.open && chatState.activeConversationId === conversationId &&
+              Number(chatState.unreadByConversation[conversationId] || 0) > 0) {
             await chatMarkRead(conversationId);
           }
         }
@@ -6010,24 +6018,19 @@
           chatRenderPeers();
           chatRenderControls();
         }
-      } finally {
-        chatState.polling = false;
       }
     }
 
     function chatSchedule() {
       clearInterval(chatState.timer);
       chatState.timer = null;
-      if (chatState.started && document.visibilityState !== 'hidden') {
+      if (chatState.started && liveUpdatesStarted && !liveUpdatesPaused && !liveUpdatesReady) {
         chatState.timer = setInterval(chatPoll, CHAT_POLL_INTERVAL);
       }
     }
 
     function chatStart() {
-      if (chatState.started) return;
       chatState.started = true;
-      chatPoll();
-      chatSchedule();
     }
 
     function chatClose(noFocus = false) {
@@ -6072,7 +6075,6 @@
       if (window.matchMedia('(max-width: 720px)').matches) {
         requestAnimationFrame(() => chatEls.back.focus({ preventScroll: true }));
       }
-      chatLoadHistory(conversationId);
       chatPoll();
     }
 
@@ -6114,6 +6116,7 @@
 
     function chatStop() {
       chatState.started = false;
+      chatState.refreshAfterHistory.clear();
       clearInterval(chatState.timer);
       chatState.timer = null;
       chatClose(true);
@@ -6162,9 +6165,8 @@
       presenceState.bound = true;
       document.addEventListener('visibilitychange', () => {
         if (!presenceState.started) return;
-        if (document.visibilityState === 'visible') { presenceHeartbeat(); chatPoll(); }
+        if (document.visibilityState === 'visible') presenceHeartbeat();
         presenceSchedule();
-        chatSchedule();
       });
       // 关页/刷新时主动下线（服务端支持 leave:true），失败无妨，TTL 兜底
       window.addEventListener('pagehide', () => {
@@ -6178,10 +6180,121 @@
     // 口令过期/门禁弹出：停心跳（否则每 15s 一次 401 反复触发门禁）；重新登录后 startAppData 会再 startPresence
     function stopPresence() {
       presenceState.started = false;
+      presenceState.serverTime = null;
       presenceSchedule();
       chatStop();
       presenceClose();
     }
+
+    const liveRefreshers = { files: fetchFiles, clipboard: fetchClipboard, chat: refreshChat, presence: refreshPresence };
+    const pendingLiveRefreshes = new Set();
+    const runningLiveRefreshes = new Set();
+    let liveUpdatesStarted = false;
+    let liveUpdatesPaused = false;
+    let liveUpdatesReady = false;
+    let liveEvents = null;
+    let liveRetryTimer = null;
+
+    async function requestLiveRefresh(topic) {
+      if (!liveUpdatesStarted || liveUpdatesPaused) return;
+      pendingLiveRefreshes.add(topic);
+      if (document.hidden || runningLiveRefreshes.has(topic)) return;
+      runningLiveRefreshes.add(topic);
+      try {
+        // 刷新期间再收到通知时，本次完成后补拉一次最新数据。
+        while (!document.hidden && pendingLiveRefreshes.delete(topic)) {
+          await liveRefreshers[topic]();
+        }
+      } finally {
+        runningLiveRefreshes.delete(topic);
+      }
+    }
+
+    function refreshLiveData() {
+      for (const topic of Object.keys(liveRefreshers)) requestLiveRefresh(topic);
+    }
+
+    function updateLivePolling() {
+      clearInterval(filesPollTimer);
+      filesPollTimer = null;
+      stopClipPolling();
+      if (liveUpdatesStarted && !liveUpdatesPaused) {
+        startFilesPolling();
+        if (!liveUpdatesReady) startClipPolling();
+      }
+      chatSchedule();
+    }
+
+    function connectLiveEvents() {
+      if (!liveUpdatesStarted || liveUpdatesPaused || liveEvents || typeof EventSource !== 'function') return;
+      const events = new EventSource('/api/events');
+      liveEvents = events;
+      events.addEventListener('ready', () => {
+        if (liveEvents !== events) return;
+        liveUpdatesReady = true;
+        updateLivePolling();
+        refreshLiveData();
+      });
+      for (const topic of Object.keys(liveRefreshers)) {
+        events.addEventListener(topic, () => {
+          if (liveEvents !== events) return;
+          requestLiveRefresh(topic);
+          if (topic === 'presence') requestLiveRefresh('chat');
+        });
+      }
+      events.onerror = () => {
+        if (liveEvents !== events) return;
+        if (liveUpdatesReady) {
+          liveUpdatesReady = false;
+          updateLivePolling();
+          refreshLiveData();
+        }
+        // 旧服务或临时拒绝连接会关闭 EventSource，浏览器此时不会自动重连。
+        if (events.readyState === EventSource.CLOSED) {
+          liveEvents = null;
+          liveRetryTimer = setTimeout(connectLiveEvents, FILES_DISK_SCAN_MS);
+        }
+      };
+    }
+
+    function startLiveUpdates() {
+      if (liveUpdatesStarted) return;
+      liveUpdatesStarted = true;
+      liveUpdatesPaused = false;
+      updateLivePolling();
+      requestLiveRefresh('files');
+      requestLiveRefresh('clipboard');
+      requestLiveRefresh('chat');
+      connectLiveEvents();
+    }
+
+    function pauseLiveUpdates() {
+      liveUpdatesPaused = true;
+      liveUpdatesReady = false;
+      clearTimeout(liveRetryTimer);
+      if (liveEvents) liveEvents.close();
+      liveEvents = null;
+      pendingLiveRefreshes.clear();
+      updateLivePolling();
+    }
+
+    function stopLiveUpdates() {
+      liveUpdatesStarted = false;
+      pauseLiveUpdates();
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) refreshLiveData();
+    });
+    window.addEventListener('pagehide', pauseLiveUpdates);
+    window.addEventListener('pageshow', event => {
+      if (!event.persisted || !liveUpdatesStarted) return;
+      liveUpdatesPaused = false;
+      updateLivePolling();
+      presenceHeartbeat();
+      refreshLiveData();
+      connectLiveEvents();
+    });
     // 未登录/启动前：胶囊先显示本机，不发请求
     presenceState.peers = [presenceSelfRow()];
     presenceRender();

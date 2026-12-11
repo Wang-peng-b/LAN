@@ -1289,6 +1289,7 @@ def start_file_ttl_sweeper(server: "LanFileServer", interval: int | None = None)
             except OSError:
                 continue
             if removed:
+                server.publish_event("files")
                 print(f"已按 TTL 清理 {len(removed)} 个文件")
 
     threading.Thread(target=loop, daemon=True, name="file-ttl-sweeper").start()
@@ -1396,6 +1397,9 @@ class LanFileServer(ThreadingHTTPServer):
         # ① presence: clientId -> {id, nickname, lastSeen}
         self.presence: dict[str, dict] = {}
         self._presence_lock = threading.Lock()
+        self._event_condition = threading.Condition()
+        self._event_subscribers: dict[object, tuple[str, set[str]]] = {}
+        self._event_closed = False
         try:
             self.presence_ttl = max(1.0, float(
                 os.environ.get("LAN_PRESENCE_TTL", PRESENCE_TTL)
@@ -1410,6 +1414,19 @@ class LanFileServer(ThreadingHTTPServer):
             self.file_ttl_days = 0
         if self.file_ttl_days > FILE_TTL_MAX_DAYS:
             self.file_ttl_days = FILE_TTL_MAX_DAYS
+
+    def publish_event(self, event: str, user_ids: set[str] | None = None) -> None:
+        with self._event_condition:
+            for user_id, pending in self._event_subscribers.values():
+                if user_ids is None or user_id in user_ids:
+                    pending.add(event)
+            self._event_condition.notify_all()
+
+    def server_close(self) -> None:
+        with self._event_condition:
+            self._event_closed = True
+            self._event_condition.notify_all()
+        super().server_close()
 
     def save_account_state(self) -> None:
         with self._state_lock:
@@ -1613,8 +1630,11 @@ class LanFileServer(ThreadingHTTPServer):
 
     def _presence_prune_locked(self, now: float) -> None:
         cutoff = now - self.presence_ttl
-        for cid in [c for c, e in self.presence.items() if e["lastSeen"] < cutoff]:
+        expired = [c for c, e in self.presence.items() if e["lastSeen"] < cutoff]
+        for cid in expired:
             del self.presence[cid]
+        if expired:
+            self.publish_event("presence")
 
     def presence_owner_token(self, client_id: str) -> str | None:
         with self._presence_lock:
@@ -1630,6 +1650,7 @@ class LanFileServer(ThreadingHTTPServer):
         with self._presence_lock:
             self._presence_prune_locked(now)
             entry = self.presence.get(client_id)
+            changed = entry is None
             if entry is None:
                 if len(self.presence) >= PRESENCE_MAX_PEERS:
                     oldest = min(self.presence, key=lambda c: self.presence[c]["lastSeen"])
@@ -1647,16 +1668,21 @@ class LanFileServer(ThreadingHTTPServer):
                 if auth_token and not entry.get("authToken"):
                     entry["authToken"] = auth_token
                 if ip:
+                    changed = changed or entry.get("ip") != ip
                     entry["ip"] = ip
                 if nickname:
+                    changed = changed or entry["nickname"] != nickname
                     entry["nickname"] = nickname
+            if changed:
+                self.publish_event("presence")
             out = dict(entry)
             out.pop("authToken", None)
             return out
 
     def presence_leave(self, client_id: str) -> None:
         with self._presence_lock:
-            self.presence.pop(client_id, None)
+            if self.presence.pop(client_id, None) is not None:
+                self.publish_event("presence")
 
     def presence_peers(self, self_id: str | None = None) -> list[dict]:
         now = time.time()
@@ -2180,6 +2206,8 @@ class RequestHandler(BaseHTTPRequestHandler):
                 user["nickname"] = old_nickname
                 user["needsNickname"] = old_needs_nickname
                 raise
+        if nickname != old_nickname:
+            self.server.publish_event("presence")
         self.send_json(HTTPStatus.OK, {"ok": True, "user": self.public_user(user)})
 
     def handle_auth_logout(self) -> None:
@@ -2265,6 +2293,10 @@ class RequestHandler(BaseHTTPRequestHandler):
 
 
         if path not in AUTH_PUBLIC_PATHS and not self.require_auth():
+            return
+
+        if path == "/api/events":
+            self.handle_events()
             return
 
         if path == "/api/users":
@@ -2492,6 +2524,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 shutil.rmtree(self.server.personal_dir / folder_id, ignore_errors=False)
                 folders.remove(folder)
                 self.server.save_account_state()
+                self.server.publish_event("files")
                 self.send_json(HTTPStatus.OK, {"status": "success"})
                 return
             name = str(data.get("name", folder["name"] if folder else "")).strip()
@@ -2512,6 +2545,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 folders.append(folder)
             folder.update({"name": name, "visibility": visibility, "sharedWith": list(dict.fromkeys(shared))})
             self.server.save_account_state()
+            self.server.publish_event("files")
             self.send_json(HTTPStatus.OK, {"status": "success", "folder": {**folder, "isDefaultRoot": False, "ownerName": user["nickname"], "ownerIp": user.get("ip", ""), "path": ".personal/" + folder["id"], "canWrite": True}})
 
     @filesystem_operation
@@ -2572,9 +2606,52 @@ class RequestHandler(BaseHTTPRequestHandler):
                                 if old.startswith(path + "/"):
                                     mapping[target_path + old[len(path):]] = mapping.pop(old)
                         _write_order(self.server.shared_dir, order, counter, ingested)
+            self.server.publish_event("files")
             self.send_json(HTTPStatus.OK, {"status": "success"})
         except (ValueError, OSError) as exc:
             self.send_json(HTTPStatus.BAD_REQUEST, {"status": "error", "message": str(exc)})
+
+    def handle_events(self) -> None:
+        """Stream notifications so the client can refresh via the regular APIs."""
+        subscriber = object()
+        user_id = self.current_user()["id"]
+        pending: set[str] = set()
+        condition = self.server._event_condition
+        with condition:
+            self.server._event_subscribers[subscriber] = (user_id, pending)
+        self.close_connection = True
+        try:
+            self.connection.settimeout(10)
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache, no-transform")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(b"event: ready\ndata: {}\n\n")
+            heartbeat_at = time.monotonic() + 10
+            while True:
+                with condition:
+                    condition.wait_for(
+                        lambda: pending or self.server._event_closed,
+                        timeout=max(0, heartbeat_at - time.monotonic()),
+                    )
+                    if self.server._event_closed:
+                        break
+                    events = sorted(pending)
+                    pending.clear()
+                for event in events:
+                    self.wfile.write(f"event: {event}\ndata: {{}}\n\n".encode("ascii"))
+                if time.monotonic() >= heartbeat_at:
+                    with self.server._presence_lock:
+                        self.server._presence_prune_locked(time.time())
+                    if not events:
+                        self.wfile.write(b": heartbeat\n\n")
+                    heartbeat_at = time.monotonic() + 10
+        except OSError:
+            pass  # The peer disconnected or stopped reading the stream.
+        finally:
+            with condition:
+                del self.server._event_subscribers[subscriber]
 
     def handle_index(self) -> None:
         """Serve the SPA shell with ETag revalidation + gzip.
@@ -3632,6 +3709,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             except OSError:
                 size = offset
         self.server.drop_session(session.id)
+        self.server.publish_event("files")
         self.send_json(
             HTTPStatus.OK,
             {
@@ -3725,6 +3803,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             )
             return
 
+        self.server.publish_event("files")
         self.send_json(
             HTTPStatus.OK,
             {"status": "success", "message": "文件上传成功", "name": name},
@@ -3758,6 +3837,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             )
             return
         drop_file_order(self.server.shared_dir, name)
+        self.server.publish_event("files")
         # F5：删掉子目录里最后一个文件后，顺手清理空目录（不碰共享根目录）
         self.send_json(HTTPStatus.OK, {"status": "success", "message": "文件已删除"})
 
@@ -3765,6 +3845,7 @@ class RequestHandler(BaseHTTPRequestHandler):
         entry_id = (query.get("id") or [""])[0]
         if entry_id:
             if clipboard_remove(self.server.shared_dir, entry_id):
+                self.server.publish_event("clipboard")
                 self.send_json(HTTPStatus.OK, {"status": "success", "message": "已删除该条"})
             else:
                 self.send_json(
@@ -3773,6 +3854,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 )
             return
         clipboard_clear(self.server.shared_dir)
+        self.server.publish_event("clipboard")
         self.send_json(HTTPStatus.OK, {"status": "success", "message": "历史记录已清空"})
 
     def handle_clipboard_get(self) -> None:
@@ -4046,6 +4128,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self.fail(HTTPStatus.INTERNAL_SERVER_ERROR, f"聊天记录无法保存：{exc}")
                 return
             self.server.chat_state = updated
+        self.server.publish_event("chat", {user_id, *recipients})
         self.send_json(HTTPStatus.OK, self._chat_public_message(message, user_id), {"Cache-Control": "no-store"})
 
     def handle_chat_read(self) -> None:
@@ -4080,6 +4163,8 @@ class RequestHandler(BaseHTTPRequestHandler):
                     return
                 self.server.chat_state = updated
             unread_by_conversation = self._chat_unread_counts(messages, user_id)
+        if changed:
+            self.server.publish_event("chat", {user_id})
         self.send_json(HTTPStatus.OK, {
             "unreadCount": sum(unread_by_conversation.values()),
             "unreadByConversation": unread_by_conversation,
@@ -4178,6 +4263,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             )
             return
         entry = clipboard_add(self.server.shared_dir, text, self.client_address[0])
+        self.server.publish_event("clipboard")
         self.send_json(
             HTTPStatus.OK,
             {"status": "success", "message": "已同步到剪贴板", "entry": entry},
