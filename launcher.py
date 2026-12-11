@@ -2,6 +2,7 @@
 
 import contextlib
 import errno
+from ipaddress import IPv4Address
 import msvcrt
 import os
 import sys
@@ -16,9 +17,9 @@ RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_NAME = "LAN Transfer Portable"
 
 
-def open_page(port: int) -> None:
+def open_page(host: str, port: int) -> None:
     try:
-        os.startfile(f"http://127.0.0.1:{port}")
+        os.startfile(f"http://{host}:{port}")
     except OSError as error:
         with (ROOT / "logs" / "startup-error.log").open("a", encoding="utf-8") as output:
             print(f"无法打开默认浏览器（Windows 错误 {error.winerror}）", file=output)
@@ -33,12 +34,20 @@ def open_running_page(lock) -> None:
         except OSError as error:
             if error.errno != errno.EACCES:
                 raise
-            # Only the running service locks byte one, after writing its port.
+            # Only the running service locks byte one, after writing its address.
             lock.seek(2)
-            port = lock.read(6)
-            if port.endswith(b"\n") and port[:-1].isdigit():
-                open_page(int(port))
-                return
+            address = lock.read(22)
+            if address.endswith(b"\n"):
+                try:
+                    host, port_text = address[:-1].decode("ascii").split(":")
+                    host = str(IPv4Address(host))
+                    port = int(port_text)
+                except ValueError:
+                    pass
+                else:
+                    if 1 <= port <= 65535:
+                        open_page(host, port)
+                        return
         time.sleep(0.1)
 
 
@@ -57,7 +66,7 @@ def main() -> int:
             with (logs / "startup-error.log").open("a", encoding="utf-8") as output:
                 print(f"无法设置登录启动（Windows 错误 {error.winerror}）", file=output)
 
-    # Byte zero prevents duplicate services. Byte one signals that the port
+    # Byte zero prevents duplicate services. Byte one signals that the address
     # following it belongs to a live service, even after an unclean shutdown.
     lock_fd = os.open(logs / "server.lock", os.O_RDWR | os.O_CREAT | os.O_BINARY)
     with os.fdopen(lock_fd, "r+b", buffering=0) as lock:
@@ -70,13 +79,13 @@ def main() -> int:
 
         lock.truncate(1)
 
-        def on_ready(port: int) -> None:
+        def on_ready(host: str, port: int) -> None:
             lock.seek(1)
-            lock.write(f"\0{port}\n".encode("ascii"))
+            lock.write(f"\0{host}:{port}\n".encode("ascii"))
             lock.seek(1)
             msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
             if show_browser:
-                open_page(port)
+                open_page(host, port)
 
         log_path = logs / "server.log"
         if log_path.exists() and log_path.stat().st_size > 5 * 1024 * 1024:

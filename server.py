@@ -20,6 +20,7 @@ import signal
 import socket
 import stat
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -180,8 +181,10 @@ def validate_ipv4(value: str) -> str:
     return str(address)
 
 
-# Chromium blocks ports 6665-6669 as unsafe, so keep them out of browser defaults.
-FALLBACK_PORTS = (42873, 42879, 42883, 42889, 42901, 42907)
+# Port policy: user wanted 888 / 66666 / 11111 / 88888.
+# 66666 & 88888 are >65535 (illegal) → 6666 / 8888; Chromium blocks 6666 (IRC)
+# as ERR_UNSAFE_PORT → use 6688. Final: 888, 6688, 11111, 8888.
+FALLBACK_PORTS = (888, 6688, 11111, 8888)
 
 
 def probe_port(host: str, port: int) -> str | None:
@@ -201,7 +204,11 @@ def probe_port(host: str, port: int) -> str | None:
         if code in {errno.EADDRINUSE, 10048}:
             return "已被其他程序占用"
         if code in {errno.EACCES, 10013}:
-            return "位于 Windows 保留端口段（Hyper-V/WSL 等预留），系统禁止绑定"
+            # Linux/macOS: ports <1024 need root/CAP_NET_BIND_SERVICE;
+            # Windows 10013 is often Hyper-V/WSL excluded ranges.
+            if os.name == "nt":
+                return "位于 Windows 保留端口段（Hyper-V/WSL 等预留），系统禁止绑定"
+            return "权限不足（Unix 上绑定 <1024 端口通常需要 root / CAP_NET_BIND_SERVICE）"
         if code in {errno.EADDRNOTAVAIL, 10049}:
             return "本机不存在该 IP 地址"
         return str(exc)
@@ -236,8 +243,8 @@ _WINDOWS_RESERVED = {
 }
 
 
-def safe_filename(raw_name: str) -> str:
-    name = unquote(raw_name)
+def safe_filename(raw_name: str, *, decode: bool = True) -> str:
+    name = unquote(raw_name) if decode else raw_name
     if (
         not name
         or name in {".", ".."}
@@ -261,13 +268,13 @@ def safe_filename(raw_name: str) -> str:
 MAX_REL_DEPTH = 8          # 相对路径最多 8 段（含文件名），即最多 7 层子目录
 MAX_REL_PATH_CHARS = 1024  # 整条相对路径字符上限
 MAX_SEGMENT_BYTES = 255    # 单段 UTF-8 字节上限（主流文件系统单名上限）
-MAX_FOLDER_BATCH = 500     # 单次拖入/选择文件夹最多文件数（前端执行，服务端无批次概念）
+MAX_FOLDER_BATCH = 500     # 单次文件夹上传或打包下载的文件数上限
 # A：多选打包下载。未压缩合计体积上限；JSON body 需容纳最多 500 条路径。
 MAX_ZIP_UNCOMPRESSED = 2 * 1024 * 1024 * 1024  # 2 GiB
 ZIP_DOWNLOAD_BODY_LIMIT = 600 * 1024
 
 
-def safe_relpath(raw_name: str) -> str:
+def safe_relpath(raw_name: str, *, decode: bool = True) -> str:
     """Validate a client-supplied *relative* path ("dir/sub/a.txt").
 
     A plain basename passes through exactly like safe_filename(). Multi-segment
@@ -276,7 +283,7 @@ def safe_relpath(raw_name: str) -> str:
     (would reach .uploads / state files), Windows reserved names in any segment,
     trailing dot/space, too deep / too long. Returns the normalised POSIX path.
     """
-    name = unquote(raw_name)
+    name = unquote(raw_name) if decode else raw_name
     if "\\" in name or "\x00" in name:
         raise ValueError("文件路径无效")
     if name.startswith("/"):
@@ -295,7 +302,7 @@ def safe_relpath(raw_name: str) -> str:
             raise ValueError("文件名或目录名过长")
         if len(parts) > 1 and index < len(parts) - 1 and part.startswith("."):
             raise ValueError("不允许以 . 开头的目录")
-        safe_filename(part)  # empty / "." / reserved / trailing dot-space
+        safe_filename(part, decode=False)  # empty / "." / reserved / trailing dot-space
     return "/".join(parts)
 
 
@@ -1472,6 +1479,22 @@ class LanFileServer(ThreadingHTTPServer):
             user = next((item for item in users if item.get("ip") == ip), None)
             if user is not None:
                 return user
+            # Migrate a leftover loopback-bound local account onto the advertised LAN IP.
+            advertised = getattr(self, "advertised_ip", None) or ""
+            if advertised and ip == advertised:
+                legacy = next(
+                    (item for item in users if item.get("ip") in ("127.0.0.1", "::1")),
+                    None,
+                )
+                if legacy is not None:
+                    prev_ip = legacy.get("ip")
+                    legacy["ip"] = advertised
+                    try:
+                        self.save_account_state()
+                    except Exception:
+                        legacy["ip"] = prev_ip
+                        raise
+                    return legacy
             old_user = self.account_for_token(old_token)
             if old_user is not None and not old_user.get("ip"):
                 old_user["ip"] = ip
@@ -2077,21 +2100,34 @@ class RequestHandler(BaseHTTPRequestHandler):
     def is_authenticated(self) -> bool:
         return self.current_user() is not None
 
+    def device_ip(self) -> str:
+        peer = self.client_address[0]
+        advertised = getattr(self.server, "advertised_ip", None) or detect_lan_ip()
+        # Loopback or same-machine open (via LAN bind address) → advertised LAN IP,
+        # so chat/clipboard show the real LAN address instead of literal 127.0.0.1.
+        try:
+            is_loopback = ipaddress.ip_address(peer).is_loopback
+        except ValueError:
+            is_loopback = peer in ("127.0.0.1", "::1")
+        if is_loopback or peer == self.connection.getsockname()[0]:
+            return advertised
+        return peer
+
     def current_user(self) -> dict | None:
-        return self.server.account_for_ip(self.client_address[0], self._session_token_from_cookie())
+        return self.server.account_for_ip(self.device_ip(), self._session_token_from_cookie())
 
     @staticmethod
     def public_user(user: dict) -> dict:
         return {"id": user["id"], "nickname": user["nickname"], "ip": user.get("ip", ""), "needsNickname": bool(user.get("needsNickname", False))}
 
-    def checked_name(self, raw: str, write: bool = False) -> str:
-        name = unquote(raw)
+    def checked_name(self, raw: str, write: bool = False, *, decode: bool = True) -> str:
+        name = unquote(raw) if decode else raw
         if name.startswith(".personal/"):
             parts = name.split("/")
             if len(parts) < 2 or not is_valid_session_id(parts[1]):
                 raise ValueError("文件夹路径无效")
             if len(parts) > 2:
-                safe_relpath("/".join(parts[2:]))
+                safe_relpath("/".join(parts[2:]), decode=False)
             user = self.current_user()
             with self.server._state_lock:
                 folder = next((f for f in self.server.account_state["folders"] if f["id"] == parts[1]), None)
@@ -2102,7 +2138,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             if base.parent != self.server.personal_dir.resolve():
                 raise ValueError("文件夹路径无效")
         else:
-            name = safe_relpath(name)
+            name = safe_relpath(name, decode=False)
             if any(part.startswith(".") for part in name.split("/")):
                 raise ValueError("不允许访问隐藏路径")
             base = self.server.shared_dir.resolve()
@@ -2469,7 +2505,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                         continue
                     if (
                         not stat.S_ISDIR(folder_info.st_mode)
-                        or getattr(folder_info, "st_reparse_tag", 0) == stat.IO_REPARSE_TAG_MOUNT_POINT
+                        or getattr(folder_info, "st_reparse_tag", 0) == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", -1)
                     ):
                         continue
                     owner = next((u for u in users if u["id"] == folder["ownerId"]), None)
@@ -2526,7 +2562,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 path = ""
                 root = self.server.shared_dir
             else:
-                path = self.checked_name(raw_path, write=method != "GET")
+                path = self.checked_name(raw_path, write=method != "GET", decode=False)
                 root = self.server.shared_dir / path
             if not root.is_dir() or root.is_symlink():
                 raise ValueError("目录不存在")
@@ -2536,9 +2572,12 @@ class RequestHandler(BaseHTTPRequestHandler):
                     if child.name.startswith(".") or child.is_symlink() or not child.is_dir():
                         continue
                     child_path = f"{path}/{child.name}" if path else child.name
-                    self.checked_name(child_path)
                     try:
-                        self.checked_name(child_path, write=True)
+                        self.checked_name(child_path, decode=False)
+                    except ValueError:
+                        continue
+                    try:
+                        self.checked_name(child_path, write=True, decode=False)
                         can_write = True
                     except ValueError:
                         can_write = False
@@ -2559,7 +2598,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 target = (root if method == "POST" else root.parent) / name
                 parent_path = path.rpartition("/")[0]
                 target_path = f"{path}/{name}" if method == "POST" and path else name if method == "POST" else f"{parent_path}/{name}" if parent_path else name
-                self.checked_name(target_path, write=True)
+                self.checked_name(target_path, write=True, decode=False)
                 if target.exists():
                     raise ValueError("目标目录已存在")
                 if method == "POST":
@@ -2669,11 +2708,11 @@ class RequestHandler(BaseHTTPRequestHandler):
             files = []
             for rel, stat, _ in transferred + external:
                 try:
-                    self.checked_name(rel)
+                    self.checked_name(rel, decode=False)
                 except ValueError:
                     continue
                 try:
-                    self.checked_name(rel, write=True)
+                    self.checked_name(rel, write=True, decode=False)
                     can_write = True
                 except ValueError:
                     can_write = False
@@ -2862,169 +2901,179 @@ class RequestHandler(BaseHTTPRequestHandler):
             self.close_connection = True
             print(f"发送文件失败 {name}：{exc}", file=sys.stderr)
 
-    def handle_download_zip(self) -> None:
-        """Pack selected shared files into one zip (POST /api/download-zip).
+    def collect_zip_entries(self, names: list[str], directories: list[str]) -> list[tuple[str, Path, os.stat_result]]:
+        """Resolve the selection and build the archive tree before opening the response."""
+        entries: list[tuple[str, Path, os.stat_result]] = []
+        file_count = 0
+        directory_count = 0
+        total_size = 0
+        seen_names: set[str] = set()
+        archive_roots: set[str] = set()
 
-        Validates every name before writing headers; missing/out-of-share → 4xx.
-        Streams stdlib ZipFile to the response (no Range on the zip itself).
-        Guest-allowed (not in GUEST_DENIED_POST).
-        """
+        def checked_path(raw: str) -> tuple[str, Path, os.stat_result]:
+            name = self.checked_name(raw, decode=False)
+            personal = name.startswith(".personal/")
+            parts = name.split("/")[2:] if personal else name.split("/")
+            if any(part.startswith(".") for part in parts):
+                raise ValueError("不允许打包隐藏路径")
+            path = self.server.shared_dir / name
+            if is_upload_temporary(path):
+                raise ValueError("不允许打包临时上传文件")
+            return name, path, path.lstat()
+
+        def add_entry(archive_name: str, path: Path, info: os.stat_result) -> None:
+            nonlocal total_size, file_count, directory_count
+            if stat.S_ISREG(info.st_mode):
+                file_count += 1
+                if file_count > MAX_FOLDER_BATCH:
+                    raise OverflowError(f"一次最多打包 {MAX_FOLDER_BATCH} 个文件")
+                total_size += info.st_size
+            else:
+                directory_count += 1
+                if directory_count > MAX_FOLDER_BATCH * MAX_REL_DEPTH:
+                    raise OverflowError("所选文件夹包含过多子目录")
+            if total_size > MAX_ZIP_UNCOMPRESSED:
+                raise OverflowError("选中内容未压缩合计超过 2 GiB 上限")
+            entries.append((archive_name, path, info))
+
+        def add_directory(path: Path, archive_name: str, info: os.stat_result, base: Path, depth: int) -> None:
+            add_entry(archive_name + "/", path, info)
+            if depth >= MAX_REL_DEPTH:
+                return
+            for child in sorted(path.iterdir(), key=lambda entry: entry.name.casefold()):
+                if child.name.startswith(".") or is_upload_temporary(child):
+                    continue
+                try:
+                    safe_relpath(child.relative_to(base).as_posix(), decode=False)
+                except ValueError:
+                    continue
+                child_info = child.lstat()
+                if is_link(child_info):
+                    continue
+                child_name = archive_name + "/" + child.name
+                if stat.S_ISDIR(child_info.st_mode):
+                    add_directory(child, child_name, child_info, base, depth + 1)
+                elif stat.S_ISREG(child_info.st_mode):
+                    add_entry(child_name, child, child_info)
+
+        def is_link(info: os.stat_result) -> bool:
+            return stat.S_ISLNK(info.st_mode) or bool(
+                getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            )
+
+        roots = {}
+        for raw in directories:
+            name, path, info = checked_path(raw)
+            if not stat.S_ISDIR(info.st_mode) or is_link(info):
+                raise ValueError(f"无法打包此文件夹：「{path.name}」")
+            roots[name] = (path, info)
+
+        for raw in names:
+            name, path, info = checked_path(raw)
+            if not stat.S_ISREG(info.st_mode) or is_link(info):
+                raise ValueError(f"无法打包此文件：「{path.name}」")
+            if name in seen_names or any(parent.as_posix() in roots for parent in Path(name).parents):
+                continue
+            seen_names.add(name)
+            archive_roots.add(name.split("/", 1)[0].casefold())
+            add_entry(name, path, info)
+
+        with self.server._state_lock:
+            labels = {folder["id"]: folder["name"] for folder in self.server.account_state["folders"]}
+        for name, (path, info) in roots.items():
+            if any(parent.as_posix() in roots for parent in Path(name).parents):
+                continue
+            parts = name.split("/")
+            personal = parts[0] == ".personal"
+            path_id = parts[1] if personal else ""
+            display = labels.get(path_id, path.name) if personal and len(parts) == 2 else path.name
+            safe_filename(display, decode=False)
+            archive_name = display
+            suffix = 2
+            while archive_name.casefold() in archive_roots:
+                archive_name = f"{display} ({suffix})"
+                suffix += 1
+            archive_roots.add(archive_name.casefold())
+            base = self.server.personal_dir / path_id if personal else self.server.shared_dir
+            add_directory(path, archive_name, info, base, len(parts) - (2 if personal else 0))
+        return entries
+
+    def handle_download_zip(self) -> None:
+        """Pack selected shared files and folders, including empty directories."""
         data = self.read_json_body(limit=ZIP_DOWNLOAD_BODY_LIMIT)
         if data is None:
             return
-        raw_names = data.get("names")
-        if not isinstance(raw_names, list) or not raw_names:
-            self.send_json(
-                HTTPStatus.BAD_REQUEST,
-                {"status": "error", "message": "请提供要打包的文件列表 names"},
-            )
+        names = data.get("names", [])
+        directories = data.get("directories", [])
+        if not isinstance(names, list) or not isinstance(directories, list) or not (names or directories):
+            self.fail(HTTPStatus.BAD_REQUEST, "请选择要打包的文件或文件夹")
             return
-        if len(raw_names) > MAX_FOLDER_BATCH:
-            self.send_json(
-                HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
-                {
-                    "status": "error",
-                    "message": f"一次最多打包 {MAX_FOLDER_BATCH} 个文件",
-                },
-            )
+        if len(names) + len(directories) > MAX_FOLDER_BATCH:
+            self.fail(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, f"一次最多打包 {MAX_FOLDER_BATCH} 项")
+            return
+        if not all(isinstance(path, str) for path in names + directories):
+            self.fail(HTTPStatus.BAD_REQUEST, "打包路径须为字符串")
             return
 
         try:
-            root = self.server.shared_dir.resolve()
+            entries = self.collect_zip_entries(names, directories)
+            archive = tempfile.TemporaryFile()
+        except OverflowError as exc:
+            self.fail(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, str(exc))
+            return
+        except (ValueError, UnicodeError) as exc:
+            self.fail(HTTPStatus.BAD_REQUEST, str(exc))
+            return
+        except FileNotFoundError:
+            self.fail(HTTPStatus.NOT_FOUND, "所选文件或文件夹已不存在，请刷新后重试")
+            return
         except OSError as exc:
-            self.send_json(
-                HTTPStatus.INTERNAL_SERVER_ERROR,
-                {"status": "error", "message": str(exc)},
-            )
+            print(f"无法准备打包：{exc}", file=sys.stderr)
+            self.fail(HTTPStatus.INTERNAL_SERVER_ERROR, "无法准备打包，请检查文件和可用空间")
             return
 
-        entries: list[tuple[str, Path]] = []
-        seen: set[str] = set()
-        total_size = 0
-        for raw in raw_names:
-            if not isinstance(raw, str):
-                self.send_json(
-                    HTTPStatus.BAD_REQUEST,
-                    {"status": "error", "message": "names 中每一项须为字符串"},
-                )
-                return
+        with archive:
             try:
-                name = self.checked_name(raw)
-            except ValueError as exc:
-                self.send_json(
-                    HTTPStatus.BAD_REQUEST,
-                    {"status": "error", "message": str(exc)},
-                )
-                return
-            if name in seen:
-                continue
-            seen.add(name)
-            if any(part.startswith(".") for part in (name.split("/")[2:] if name.startswith(".personal/") else name.split("/"))):
-                self.send_json(
-                    HTTPStatus.BAD_REQUEST,
-                    {"status": "error", "message": f"不允许打包隐藏路径：「{name}」"},
-                )
-                return
-            path = self.server.shared_dir / name
-            if is_upload_temporary(path):
-                self.send_json(
-                    HTTPStatus.BAD_REQUEST,
-                    {"status": "error", "message": f"不允许打包临时上传文件：「{name}」"},
-                )
-                return
-            if not path.is_file():
-                self.send_json(
-                    HTTPStatus.NOT_FOUND,
-                    {"status": "error", "message": f"文件不存在：「{name}」"},
-                )
-                return
-            try:
-                resolved = path.resolve()
+                # Build on disk before sending success, so a missing file cannot
+                # leave the browser with a partially written archive.
+                with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, strict_timestamps=False) as zf:
+                    for arcname, path, info in entries:
+                        if stat.S_ISDIR(info.st_mode):
+                            zf.mkdir(arcname)
+                            continue
+                        item = zipfile.ZipInfo.from_file(path, arcname, strict_timestamps=False)
+                        item.compress_type = zipfile.ZIP_DEFLATED
+                        with path.open("rb") as source, zf.open(item, "w", force_zip64=True) as destination:
+                            current = os.fstat(source.fileno())
+                            if current.st_size != info.st_size or current.st_mtime_ns != info.st_mtime_ns:
+                                raise OSError("文件在打包期间发生变化")
+                            remaining = info.st_size
+                            while remaining:
+                                chunk = source.read(min(CHUNK_SIZE, remaining))
+                                if not chunk:
+                                    raise OSError("文件在打包期间发生变化")
+                                destination.write(chunk)
+                                remaining -= len(chunk)
+                            if os.fstat(source.fileno()).st_mtime_ns != info.st_mtime_ns:
+                                raise OSError("文件在打包期间发生变化")
+                length = archive.tell()
+                archive.seek(0)
             except OSError as exc:
-                self.send_json(
-                    HTTPStatus.BAD_REQUEST,
-                    {"status": "error", "message": f"文件路径无效：「{name}」（{exc}）"},
-                )
+                print(f"打包下载失败：{exc}", file=sys.stderr)
+                self.fail(HTTPStatus.CONFLICT, "打包未完成，请检查文件和可用空间后重试")
                 return
-            if resolved != root and root not in resolved.parents:
-                self.send_json(
-                    HTTPStatus.BAD_REQUEST,
-                    {"status": "error", "message": f"文件路径超出共享目录：「{name}」"},
-                )
-                return
-            if not resolved.is_file():
-                self.send_json(
-                    HTTPStatus.NOT_FOUND,
-                    {"status": "error", "message": f"文件不存在：「{name}」"},
-                )
-                return
+
+            filename = f"lan-transfer-{datetime.now():%Y%m%d-%H%M%S}.zip"
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+            self.send_header("Content-Length", str(length))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
             try:
-                size = resolved.stat().st_size
-            except OSError as exc:
-                self.send_json(
-                    HTTPStatus.INTERNAL_SERVER_ERROR,
-                    {"status": "error", "message": str(exc)},
-                )
-                return
-            total_size += size
-            if total_size > MAX_ZIP_UNCOMPRESSED:
-                self.send_json(
-                    HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
-                    {
-                        "status": "error",
-                        "message": "选中文件未压缩合计超过 2 GiB 上限",
-                    },
-                )
-                return
-            entries.append((name, resolved))
-
-        if not entries:
-            self.send_json(
-                HTTPStatus.BAD_REQUEST,
-                {"status": "error", "message": "没有可打包的文件"},
-            )
-            return
-
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        filename = f"lan-transfer-{stamp}.zip"
-        disposition = (
-            f'attachment; filename="{filename}"; '
-            f"filename*=UTF-8''{quote(filename, safe='')}"
-        )
-        self.send_response(HTTPStatus.OK)
-        self.send_header("Content-Type", "application/zip")
-        self.send_header("Content-Disposition", disposition)
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Connection", "close")
-        self.end_headers()
-        self.close_connection = True
-
-        class _ZipOut:
-            def __init__(self, wfile) -> None:
-                self._wfile = wfile
-
-            def write(self, data: bytes | bytearray) -> int:
-                chunk = data if isinstance(data, bytes) else bytes(data)
-                self._wfile.write(chunk)
-                return len(chunk)
-
-            def flush(self) -> None:
-                return None
-
-        try:
-            with zipfile.ZipFile(
-                _ZipOut(self.wfile),
-                mode="w",
-                compression=zipfile.ZIP_DEFLATED,
-                allowZip64=True,
-            ) as zf:
-                for arcname, fpath in entries:
-                    zf.write(fpath, arcname=arcname)
-        except (BrokenPipeError, ConnectionResetError):
-            self.close_connection = True
-        except OSError as exc:
-            self.close_connection = True
-            print(f"打包下载失败：{exc}", file=sys.stderr)
+                shutil.copyfileobj(archive, self.wfile, length=CHUNK_SIZE)
+            except OSError:
+                self.close_connection = True
 
     def handle_download(self, raw_name: str) -> None:
         self.serve_file_content(raw_name, inline=False)
@@ -3040,7 +3089,7 @@ class RequestHandler(BaseHTTPRequestHandler):
         """
         raw_name = query.get("name", [""])[0]
         try:
-            name = self.checked_name(raw_name)
+            name = self.checked_name(raw_name, decode=False)
         except ValueError as exc:
             self.send_json(HTTPStatus.BAD_REQUEST, {"status": "error", "message": str(exc)})
             return
@@ -3204,6 +3253,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 "keepAlive": True,
                 # 0 = 关；≥1 = 共享文件保留天数（按入库时间自动删除）
                 "ttlDays": int(self.server.file_ttl_days or 0),
+                "advertisedIp": getattr(self.server, "advertised_ip", None) or detect_lan_ip(),
             },
         )
 
@@ -3738,7 +3788,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             if content_length <= 0 or content_length > 64 * 1024:
                 raise ValueError("请求内容长度无效")
             data = json.loads(self.read_body(content_length).decode("utf-8"))
-            name = self.checked_name(str(data.get("filename", "")), write=True)
+            name = self.checked_name(str(data.get("filename", "")), write=True, decode=False)
         except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             self.fail(HTTPStatus.BAD_REQUEST, str(exc))
             return
@@ -4151,7 +4201,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             client_id = uuid.uuid4().hex
         entry = self.server.presence_touch(
             client_id, nickname, self.headers.get("User-Agent") or "", auth_token,
-            self.client_address[0],
+            self.device_ip(),
         )
         self.send_json(
             HTTPStatus.OK,
@@ -4178,7 +4228,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 f"单条内容上限 {CLIPBOARD_MAX_CHARS} 字符，当前 {len(text)} 字符",
             )
             return
-        entry = clipboard_add(self.server.shared_dir, text, self.client_address[0])
+        entry = clipboard_add(self.server.shared_dir, text, self.device_ip())
         self.send_json(
             HTTPStatus.OK,
             {"status": "success", "message": "已同步到剪贴板", "entry": entry},
@@ -4323,7 +4373,7 @@ def choose_host(args: argparse.Namespace) -> str:
             print(exc)
 
 
-def main(*, on_ready: Callable[[int], None] | None = None) -> int:
+def main(*, on_ready: Callable[[str, int], None] | None = None) -> int:
     args = parse_args()
     host = choose_host(args)
     shared_dir = args.shared_dir.expanduser().resolve()
@@ -4442,7 +4492,7 @@ def main(*, on_ready: Callable[[int], None] | None = None) -> int:
 
     try:
         if on_ready is not None:
-            on_ready(server.server_port)
+            on_ready(server.advertised_ip, server.server_port)
         server.serve_forever()
     except KeyboardInterrupt:
         print("\n正在停止服务……")
