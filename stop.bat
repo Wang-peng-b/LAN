@@ -1,13 +1,9 @@
 @echo off
 setlocal
-chcp 65001 >nul
-
 set "LAN_TRANSFER_ROOT=%~dp0"
-set "LAN_TRANSFER_STARTUP_LINK=%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\LAN Transfer.lnk"
-
-powershell.exe -NoProfile -Command "$ErrorActionPreference = 'Stop'; $root = $env:LAN_TRANSFER_ROOT; $server = [regex]::Escape((Join-Path $root 'server.py')); $bundled = Join-Path $root 'python\python.exe'; $link = $env:LAN_TRANSFER_STARTUP_LINK; if (Test-Path -LiteralPath $link) { $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link); $run = Join-Path $root 'run.bat'; if ($shortcut.Arguments.IndexOf(([char]34 + $run + [char]34), [StringComparison]::OrdinalIgnoreCase) -ge 0) { Remove-Item -LiteralPath $link -Force; Write-Output '已移除开机自启动。' } }; $processes = @(Get-CimInstance Win32_Process -Filter 'Name LIKE ''python%%.exe''' | Where-Object { $_.CommandLine -match ('(?:^|\s)(?:\x22' + $server + '\x22|' + $server + ')(?:\s|$)') -or ($_.ExecutablePath -eq $bundled -and $_.CommandLine -match '(?:^|\s)\x22?server\.py\x22?(?:\s|$)') }); foreach ($process in $processes) { Stop-Process -Id $process.ProcessId -Force }; if ($processes.Count) { Write-Output ('已停止局域网传输服务，共停止 ' + $processes.Count + ' 个进程。') } else { Write-Output '未发现正在运行的局域网传输服务。' }"
-set "STOP_EXIT=%ERRORLEVEL%"
-if not "%STOP_EXIT%"=="0" echo 停止服务或移除启动项时发生错误，请查看上方信息。
-echo.
-pause
-exit /b %STOP_EXIT%
+set "LAN_TRANSFER_STOP_SETUP=$ErrorActionPreference = 'Stop'; $root = $env:LAN_TRANSFER_ROOT; $exe = Join-Path $root 'LAN Transfer.exe'; $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'; $runName = 'LAN Transfer Portable';"
+set "LAN_TRANSFER_STOP_REG=$cmd = Join-Path $env:SystemRoot 'System32\cmd.exe'; $batch = Join-Path $root 'run.bat'; $exeStartup = '{0}{1}{0} --autostart' -f [char]34, $exe; $batchStartup = '{0}{1}{0} /d /c {0}{0}{2}{0} --autostart{0}' -f [char]34, $cmd, $batch; $key = Get-Item -LiteralPath $runKey -ErrorAction SilentlyContinue; if ($key -and ($key.GetValue($runName) -in @($exeStartup, $batchStartup))) { Remove-ItemProperty -LiteralPath $runKey -Name $runName };"
+set "LAN_TRANSFER_STOP_LEGACY=$oldLink = Join-Path ([Environment]::GetFolderPath('Startup')) 'LAN Transfer.lnk'; if (Test-Path -LiteralPath $oldLink) { $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($oldLink); if ($shortcut.Arguments.IndexOf(([char]34 + (Join-Path $root 'run.bat') + [char]34), [StringComparison]::OrdinalIgnoreCase) -ge 0) { Remove-Item -LiteralPath $oldLink -Force } };"
+set "LAN_TRANSFER_STOP_PROCESSES=$serviceScripts = @('server.py', 'launcher.py') | ForEach-Object { [regex]::Escape((Join-Path $root $_)) }; $pattern = '(?:^|\s)\x22?(?:' + ($serviceScripts -join '|') + ')\x22?(?:\s|$)'; $bundled = @((Join-Path $root 'python\python.exe'), (Join-Path $root 'python\pythonw.exe')); $processes = @(Get-CimInstance Win32_Process -Filter 'Name LIKE ''python%%.exe''' | Where-Object { $_.CommandLine -match $pattern -or ($bundled -contains $_.ExecutablePath -and $_.CommandLine -match '(?:^|\s)\x22?(?:server|launcher)\.py\x22?(?:\s|$)') }); $processes | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -PassThru | Wait-Process };"
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "& ([scriptblock]::Create($env:LAN_TRANSFER_STOP_SETUP + $env:LAN_TRANSFER_STOP_REG + $env:LAN_TRANSFER_STOP_LEGACY + $env:LAN_TRANSFER_STOP_PROCESSES))" >nul 2>&1
+exit /b
