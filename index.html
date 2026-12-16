@@ -1441,16 +1441,16 @@
     .directory-access { color:var(--secondary); font-size:12px; }
     .folder-row {
       display: flex; align-items: center; gap: 14px; padding: 12px 20px;
-      border-bottom: .5px solid var(--separator); background-color: var(--folder-surface);
+      border-bottom: .5px solid var(--separator); background-color: var(--folder-surface); cursor: pointer;
     }
     .folder-name {
-      display: grid; grid-template-columns: minmax(0, 1fr) 10px; align-items: center; gap: 4px;
+      display: grid; grid-template-columns: minmax(0, 1fr) 44px; align-items: center; gap: 4px;
       width: 100%; min-height: 44px; min-width: 0; padding: 4px 0;
       overflow-wrap: anywhere; cursor: pointer; border: 0; background: none;
       color: var(--label); text-align: left; font: inherit; font-weight: 650;
     }
     .folder-name::after {
-      content: ""; width: 6px; height: 6px; border-block-start: 1.5px solid var(--folder-ink);
+      content: ""; width: 8px; height: 8px; justify-self: center; border-block-start: 1.5px solid var(--folder-ink);
       border-inline-end: 1.5px solid var(--folder-ink); rotate: 45deg;
       transition: translate var(--motion-fast) var(--glass-ease);
     }
@@ -2479,6 +2479,10 @@
       name.addEventListener('click', () => navigateDirectory(folder.path));
       info.append(name);
       row.append(selectionCheckbox(folder.path, folder.name, row), icon, info);
+      row.addEventListener('click', event => {
+        if (event.target.closest('button, input, label, a')) return;
+        navigateDirectory(folder.path);
+      });
       if (folder.canWrite) {
         const actions = document.createElement('div'); actions.className = 'file-actions';
         const edit = actionButton(topLevel ? '设置' : '重命名', 'btn-tinted', () => openFolderDialog(folder, topLevel));
